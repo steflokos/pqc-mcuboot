@@ -132,15 +132,23 @@ def get_arguments():
 
 
 def damage_tlv(image_offset, tlv_off, tlv, out_file_content):
-    damage_offset = image_offset + tlv_off + 4
+    # Change the last byte of the value.  The first byte can be encoding
+    # only: an ECDSA signature starts with its DER SEQUENCE tag, which some
+    # verifiers (MCUboot's PSA path) skip, leaving the signature valid.  The
+    # last byte belongs to the signature (or hash) itself for every type.
+    last = len(tlv.it_value[0]) - 1
+    damage_offset = image_offset + tlv_off + 4 + last
     logging.info(f"        Damaging TLV at offset 0x{damage_offset:X}...")
     value = bytearray(tlv.it_value[0])
-    value[0] = (value[0] + 1) % 256
-    out_file_content[damage_offset] = value[0]
+    value[last] = (value[last] + 1) % 256
+    out_file_content[damage_offset] = value[last]
+
+
+CLASSICAL_SIG_TLVS = {TLV_VALUES[k] for k in ('RSA2048', 'RSA3072', 'ECDSASIG', 'ED25519')}
 
 
 def is_valid_signature(tlv):
-    return tlv.it_type == TLV_VALUES['RSA2048'] or tlv.it_type == TLV_VALUES['RSA3072']
+    return tlv.it_type in CLASSICAL_SIG_TLVS
 
 
 def damage_image(args, in_file, out_file_content, image_offset):
@@ -184,6 +192,7 @@ def damage_image(args, in_file, out_file_content, image_offset):
 
     tlv_off = tlv_info_offset + len(ImageTLVInfo())
     tlv_end = tlv_info_offset + tlv_info.it_tlv_tot
+    damaged = 0
 
     # iterate over the TLV entries
     while tlv_off < tlv_end:
@@ -200,8 +209,14 @@ def damage_image(args, in_file, out_file_content, image_offset):
             or tlv.it_type == TLV_VALUES['SHA256'] and args.image_hash
         ):
             damage_tlv(image_offset, tlv_off, tlv, out_file_content)
+            damaged += 1
 
         tlv_off += len(tlv)
+
+    # An image left intact would boot whatever is skipped, and every test
+    # would report a fault-injection "success" that says nothing.
+    if damaged == 0:
+        raise Exception("No TLV matching the requested damage was found")
 
 
 def main():

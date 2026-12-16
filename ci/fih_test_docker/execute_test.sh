@@ -34,7 +34,9 @@ if test -z "$FIH_LEVEL"; then
     # Use the default level
     CMAKE_FIH_LEVEL=""
 else
-    CMAKE_FIH_LEVEL="-DMCUBOOT_FIH_PROFILE=\"$FIH_LEVEL\""
+    # No quotes around the value: they would end up in the CMake cache, and
+    # TF-M would then define MCUBOOT_FIH_PROFILE_"MEDIUM", i.e. no profile.
+    CMAKE_FIH_LEVEL="-DMCUBOOT_FIH_PROFILE=$FIH_LEVEL"
 fi
 
 # build TF-M with MCUBoot
@@ -52,6 +54,8 @@ cmake -S $TFM_TESTS_PATH/tests_reg/spe \
     -DTFM_PSA_API=ON \
     -DMCUBOOT_PATH=$MCUBOOT_PATH \
     -DMCUBOOT_LOG_LEVEL=INFO \
+    -DTFM_BL2_LOG_LEVEL=LOG_LEVEL_INFO \
+    -DTFM_SPM_LOG_LEVEL=LOG_LEVEL_INFO \
     $CMAKE_FIH_LEVEL
 cmake --build $TFM_SPE_BUILD_PATH -- install
 

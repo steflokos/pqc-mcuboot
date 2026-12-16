@@ -16,6 +16,12 @@
 
 source $(dirname "$0")/paths.sh
 
+# Serial output that shows the damaged image was accepted: BL2 handing over
+# to the image, or the secure image starting.  TF-M prints "Booting TF-M"
+# since it dropped the older "Secure image initializing" message.  The logs
+# must be enabled for this, see TFM_*_LOG_LEVEL in execute_test.sh.
+BOOTED_RE="Jumping to the first image slot|Booting TF-M|Secure image initializing"
+
 function skip_instruction {
 
     local SKIP_ADDRESS=$1
@@ -87,14 +93,14 @@ EOF
     # kill qemu
     kill -9 `cat $QEMU_PID_FILE`
 
-    # If "Secure image initializing" is seen the TFM booted, which means that a skip
+    # If $BOOTED_RE is seen the image booted, which means that a skip
     # managed to defeat the signature check. Write out whether the image booted or
     # not to the log in YAML
     if cat $QEMU_LOG_FILE | grep -i "Starting bootloader" &>/dev/null; then
         # bootloader started successfully
         if cat gdb_out.txt | grep -i "Stopped at breakpoint" &>/dev/null; then
             # The target was stopped at the desired address
-            if cat $QEMU_LOG_FILE | grep -i "Secure image initializing" &>/dev/null; then
+            if cat $QEMU_LOG_FILE | grep -i -E "$BOOTED_RE" &>/dev/null; then
                 echo "    test_exec_ok: True"
                 echo "    skipped: True"
                 echo "    boot: True"
@@ -116,7 +122,7 @@ EOF
             # The target was not stopped at the desired address.
             # The most probable reason is that the instruction for that address is
             # on a call path that is not taken in this run (e.g. error handling)
-            if cat $QEMU_LOG_FILE | grep -i "Secure image initializing" &>/dev/null; then
+            if cat $QEMU_LOG_FILE | grep -i -E "$BOOTED_RE" &>/dev/null; then
                 # The image booted, although it shouldn't happen as the test is to
                 # be run with a corrupt image.
                 echo "    test_exec_ok: False"
