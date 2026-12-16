@@ -85,6 +85,14 @@ jobs:
           ref: ${{ env.MCUBOOT_VERSION }}
           path: 'repos/bootloader/mcuboot'
 
+      - name: Fetch mldsa-native
+        # The sample.bootloader.mcuboot.mldsa* scenarios build ext/mldsa-native,
+        # at the commit the superproject records. No other submodule is fetched.
+        working-directory: repos/bootloader/mcuboot
+        run: |
+          git submodule update --init --depth 1 ext/mldsa-native
+          git -C ext/mldsa-native log -1 --format='mldsa-native: %H (%cs)'
+
       - name: Run Twister tests
         working-directory: repos/zephyr
         env:
