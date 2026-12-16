@@ -12,13 +12,16 @@ Python libraries.  These can be installed using 'pip3':
 
 ## [Managing keys](#managing-keys)
 
-This tool currently supports rsa-2048, rsa-3072, ecdsa-p256 and ed25519 keys.
+This tool currently supports rsa-2048, rsa-3072, ecdsa-p256, ecdsa-p384,
+ed25519 and the post-quantum ml-dsa-44, ml-dsa-65 and ml-dsa-87 keys.
 You can generate a keypair for one of these types using the 'keygen' command:
 
     ./scripts/imgtool.py keygen -k filename.pem -t rsa-2048
 
-or use rsa-3072, ecdsa-p256, or ed25519 for the type.  The key type used
-should match what MCUboot is configured to verify.
+or use rsa-3072, ecdsa-p256, ecdsa-p384, ed25519, ml-dsa-44, ml-dsa-65 or
+ml-dsa-87 for the type.  The key type used should match what MCUboot is
+configured to verify.  ML-DSA keys need the `cryptography` package 48 or newer
+with OpenSSL 3.5 or newer.
 
 This key file is what is used to sign images, this file should be
 protected, and not widely distributed.
@@ -62,6 +65,28 @@ emits `<shortname>_pub_key_2[]` and `<shortname>_pub_key_2_len` (the
 same suffix is applied by `getpubhash` for the lang-c encoding). The
 option is accepted only for the `lang-c` / `lang-rust` encodings; using
 it with `--encoding pem` or `--encoding raw` is rejected.
+
+## [ML-DSA and hybrid signatures](#ml-dsa-and-hybrid-signatures)
+
+An ML-DSA key passed with `-k` produces an ML-DSA-only image.  To produce a
+hybrid image, which carries a classical and an ML-DSA signature over the same
+digest, pass the classical key with `-k` and the ML-DSA key with `--pq-key`:
+
+    ./scripts/imgtool.py sign -k root-ed25519.pem --pq-key root-mldsa-65.pem \
+        --header-size 0x200 --align 8 --version 1.2.3 --slot-size 0x60000 \
+        app.bin app-signed.bin
+    ./scripts/imgtool.py verify -k root-ed25519.pem --pq-key root-mldsa-65.pem \
+        app-signed.bin
+
+`verify --pq-key` succeeds only if both signatures verify.
+
+`--mldsa-context TEXT` (on `sign` and `verify`) sets the ML-DSA context
+string.  It must match the bootloader's `MCUBOOT_MLDSA_CONTEXT` (empty by
+default), otherwise the image does not boot.
+
+See [ML-DSA image signatures](pqc.md) for the image format, the bootloader
+configuration and the hash to choose (`--sha 512` is recommended for ML-DSA-65
+and ML-DSA-87).
 
 ## [Inspecting key kind](#inspecting-key-kind)
 

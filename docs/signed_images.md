@@ -48,6 +48,10 @@ worked example.
 For an alternative solution when the public key(s) doesn't need to be
 included in the bootloader, see the [design](design.md) document.
 
+Images can also be signed with the post-quantum ML-DSA algorithm (FIPS 204),
+either alone or together with a classical signature ("hybrid", where the
+bootloader requires both). See [ML-DSA image signatures](pqc.md).
+
 ## Creating signing keys
 First you need a keypair to use for signing. You can create
 one with openssl command line tool.
