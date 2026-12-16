@@ -27,6 +27,30 @@
 #define MCUBOOT_SIGN_ED25519
 #endif
 
+/* ML-DSA (FIPS 204): alone, or hybrid with the classical type above. */
+#ifdef CONFIG_BOOT_SIGNATURE_MLDSA
+#define MCUBOOT_SIGN_MLDSA
+#  if defined(CONFIG_BOOT_MLDSA_44)
+#    define MCUBOOT_SIGN_MLDSA_LEVEL 44
+#  elif defined(CONFIG_BOOT_MLDSA_65)
+#    define MCUBOOT_SIGN_MLDSA_LEVEL 65
+#  elif defined(CONFIG_BOOT_MLDSA_87)
+#    define MCUBOOT_SIGN_MLDSA_LEVEL 87
+#  endif
+#define MCUBOOT_MLDSA_CONTEXT CONFIG_BOOT_MLDSA_CONTEXT
+#  ifdef CONFIG_BOOT_MLDSA_REDUCE_RAM
+#    define MCUBOOT_MLDSA_REDUCE_RAM 1
+#  else
+#    define MCUBOOT_MLDSA_REDUCE_RAM 0
+#  endif
+#  ifdef CONFIG_BOOT_MLDSA_DOUBLE_VERIFY
+#    define MCUBOOT_MLDSA_DOUBLE_VERIFY
+#  endif
+#  ifdef CONFIG_BOOT_SIGNATURE_HYBRID_ALLOW_SINGLE
+#    define MCUBOOT_SIGN_HYBRID_ALLOW_SINGLE
+#  endif
+#endif /* CONFIG_BOOT_SIGNATURE_MLDSA */
+
 #if defined(CONFIG_BOOT_USE_TINYCRYPT)
 #  if defined(CONFIG_MBEDTLS) || defined(CONFIG_BOOT_USE_CC310)
 #     error "One crypto library implementation allowed at a time."

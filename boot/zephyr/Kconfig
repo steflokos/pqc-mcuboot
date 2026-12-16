@@ -234,14 +234,23 @@ config BOOT_SIGNATURE_TYPE_PURE_ALLOW
 	  of an image.
 
 choice BOOT_SIGNATURE_TYPE
-	prompt "Signature type"
+	prompt "Signature type (classical)"
 	default BOOT_SIGNATURE_TYPE_ED25519 if SOC_NRF54L15_CPUAPP
 	default BOOT_SIGNATURE_TYPE_RSA
+	help
+	  The classical signature algorithm. ML-DSA (FIPS 204) post-quantum
+	  signatures are enabled separately with BOOT_SIGNATURE_MLDSA, either
+	  alone (select "No classical signature" here) or in addition to the
+	  classical type selected here (hybrid).
 
 config BOOT_SIGNATURE_TYPE_NONE
-	bool "No signature; use only hash check"
+	bool "No classical signature (hash check only, or ML-DSA only)"
 	select BOOT_USE_TINYCRYPT
 	select BOOT_IMG_HASH_ALG_SHA256_ALLOW
+	help
+	  Without BOOT_SIGNATURE_MLDSA, images are only checked against their
+	  hash and are not authenticated. With BOOT_SIGNATURE_MLDSA, images
+	  must carry a valid ML-DSA signature (ML-DSA only).
 
 config BOOT_SIGNATURE_TYPE_RSA
 	bool "RSA signatures"
@@ -423,6 +432,143 @@ endif
 
 endchoice
 
+# No "depends on" for the options ML-DSA does not support (pure signatures,
+# BOOT_HW_KEY, BOOT_BUILTIN_KEY, BOOT_DECOMPRESSION): Kconfig would turn
+# ML-DSA off with only a warning. The build stops instead (CMakeLists.txt).
+config BOOT_SIGNATURE_MLDSA
+	bool "ML-DSA (FIPS 204) post-quantum signatures"
+	select BOOT_IMG_HASH_ALG_SHA512_ALLOW if BOOT_SIGNATURE_TYPE_NONE
+	help
+	  Verify ML-DSA (FIPS 204) image signatures, using mldsa-native
+	  (ext/mldsa-native). This works together with the classical
+	  signature type selected above:
+
+	  - "No classical signature" and this option: ML-DSA only. An image
+	    boots only with a valid ML-DSA signature from a trusted key.
+	  - RSA, ECDSA-P256 or Ed25519 and this option: hybrid. An image
+	    boots only with both a valid classical signature and a valid
+	    ML-DSA signature (unless BOOT_SIGNATURE_HYBRID_ALLOW_SINGLE).
+
+	  Sign the application with imgtool: "--key <ml-dsa key>" for ML-DSA
+	  only, "--key <classical key> --pq-key <ml-dsa key>" for hybrid,
+	  plus "--mldsa-context" if BOOT_MLDSA_CONTEXT is set. With sysbuild,
+	  pass these with CONFIG_MCUBOOT_EXTRA_IMGTOOL_ARGS in the
+	  application. See docs/pqc.md.
+
+	  ML-DSA needs a much larger stack than the classical algorithms:
+	  CONFIG_MAIN_STACK_SIZE defaults to a suitable value.
+
+	  Not supported with BOOT_SIGNATURE_TYPE_PURE, BOOT_HW_KEY,
+	  BOOT_BUILTIN_KEY or BOOT_DECOMPRESSION: the build fails.
+
+if BOOT_SIGNATURE_MLDSA
+
+choice BOOT_MLDSA_PARAMETER_SET
+	prompt "ML-DSA parameter set"
+	default BOOT_MLDSA_44
+	help
+	  The ML-DSA parameter set of the bootloader's keys and of the image
+	  signatures. Images signed with another parameter set are rejected.
+
+config BOOT_MLDSA_44
+	bool "ML-DSA-44 (NIST security category 2)"
+	help
+	  Public key 1312 bytes, signature 2420 bytes.
+
+config BOOT_MLDSA_65
+	bool "ML-DSA-65 (NIST security category 3)"
+	help
+	  Public key 1952 bytes, signature 3309 bytes. Consider SHA-512 as
+	  the image hash (BOOT_IMG_HASH_ALG_SHA512) where the classical type
+	  allows it.
+
+config BOOT_MLDSA_87
+	bool "ML-DSA-87 (NIST security category 5)"
+	help
+	  Public key 2592 bytes, signature 4627 bytes. Consider SHA-512 as
+	  the image hash (BOOT_IMG_HASH_ALG_SHA512) where the classical type
+	  allows it.
+
+endchoice # BOOT_MLDSA_PARAMETER_SET
+
+config BOOT_MLDSA_LEVEL
+	int
+	default 44 if BOOT_MLDSA_44
+	default 65 if BOOT_MLDSA_65
+	default 87 if BOOT_MLDSA_87
+	help
+	  Hidden option: the selected parameter set as a number.
+
+config BOOT_MLDSA_KEY_FILE
+	string "ML-DSA PEM key file (or comma-separated list)"
+	default "root-mldsa-44.pem" if BOOT_MLDSA_44
+	default "root-mldsa-65.pem" if BOOT_MLDSA_65
+	default "root-mldsa-87.pem" if BOOT_MLDSA_87
+	help
+	  Path to an ML-DSA key PEM, or a comma-separated list of PEMs, for
+	  the ML-DSA keys compiled into the bootloader. Every key must be of
+	  the selected parameter set. The rules are the same as for
+	  BOOT_SIGNATURE_KEY_FILE: the first entry may be a private key or a
+	  public key, later entries must be public keys, and relative paths
+	  are resolved against APPLICATION_CONFIG_DIR first, then against the
+	  MCUboot repository root. Only the public keys are embedded.
+
+	  The default keys are the MCUboot development keys: anyone can sign
+	  images for them. Replace them before shipping.
+
+	  A key of another parameter set fails at link time with "undefined
+	  reference to mldsa<level>_pub_key".
+
+	  Leave this empty to provide bootutil_mldsa_keys[] and
+	  bootutil_mldsa_key_cnt in your own source file instead.
+
+config BOOT_MLDSA_CONTEXT
+	string "ML-DSA context string"
+	default ""
+	help
+	  The FIPS 204 context string the image signatures must have been
+	  made with, at most 255 bytes. It is compiled in and never read from
+	  the image. Sign images with the same value (imgtool
+	  --mldsa-context). Choose it before the first device ships: changing
+	  it later makes every image signed with the old context unbootable.
+
+config BOOT_MLDSA_REDUCE_RAM
+	bool "Reduced-RAM ML-DSA verification"
+	default y
+	help
+	  Use mldsa-native's reduced-RAM verification. Worst-case stack use of
+	  the verification itself is about 11.4, 12.4 and 14.7 KB for
+	  ML-DSA-44, -65 and -87 with this option, and about 28.8, 44.2 and
+	  73.2 KB without it. Leave it on unless boot time matters more than
+	  RAM.
+
+config BOOT_MLDSA_DOUBLE_VERIFY
+	bool "Verify each ML-DSA signature twice"
+	help
+	  Fault-injection hardening: an ML-DSA signature is accepted only if
+	  two verifications succeed, so a single skipped instruction cannot
+	  accept an image. This doubles the time of the ML-DSA check. Meant
+	  for builds with BOOT_FIH_PROFILE_MEDIUM or BOOT_FIH_PROFILE_HIGH.
+
+config BOOT_SIGNATURE_HYBRID_ALLOW_SINGLE
+	bool "Transition mode: also accept single-signature images (NOT quantum-resistant)"
+	depends on !BOOT_SIGNATURE_TYPE_NONE
+	help
+	  WARNING: while this option is on, the bootloader is NOT
+	  quantum-resistant.
+
+	  Hybrid builds normally need both a valid classical signature and a
+	  valid ML-DSA signature. With this option, one valid signature from
+	  a trusted key is enough, so images signed only with the classical
+	  key keep booting during a migration. An attacker who can forge the
+	  classical signature can then boot any image.
+
+	  Nothing turns this off at run time: only an update of the
+	  bootloader itself does. Never enable it in a bootloader that cannot
+	  be updated. The build prints a warning while it is enabled.
+
+endif # BOOT_SIGNATURE_MLDSA
+
 if BOOT_USE_PSA_CRYPTO
 
 config BOOT_HAS_PSA_CRYPTO_BACKEND_EXTERNAL
@@ -451,7 +597,7 @@ endif # BOOT_USE_PSA_CRYPTO
 
 config BOOT_BYPASS_KEY_MATCH
 	bool "Do not match TLV key hash against built in key"
-	depends on !BOOT_SIGNATURE_TYPE_NONE
+	depends on !BOOT_SIGNATURE_TYPE_NONE || BOOT_SIGNATURE_MLDSA
 	depends on !BOOT_HW_KEY
 	help
 	  MCUboot reads, from TLV, hash of a key that should be used to verify
@@ -1559,6 +1705,19 @@ config MULTITHREADING
 	default n if SOC_FAMILY_NORDIC_NRF
 	default n if SOC_FAMILY_ESPRESSIF_ESP32 && MCUBOOT
 	default y
+
+# ML-DSA verification runs on the main stack: the worst-case verification
+# chain (docs/pqc.md) plus MCUboot's own frames above it. Board or
+# application configuration files can still set a different value; the build
+# fails if it is below the verification chain alone.
+config MAIN_STACK_SIZE
+	default 36864 if BOOT_MLDSA_44 && !BOOT_MLDSA_REDUCE_RAM
+	default 51200 if BOOT_MLDSA_65 && !BOOT_MLDSA_REDUCE_RAM
+	default 81920 if BOOT_MLDSA_87 && !BOOT_MLDSA_REDUCE_RAM
+	default 16384 if BOOT_MLDSA_44
+	default 18432 if BOOT_MLDSA_65
+	default 20480 if BOOT_MLDSA_87
+	default 10240
 
 config LOG_PROCESS_THREAD
 	default n # mcuboot has its own log processing thread

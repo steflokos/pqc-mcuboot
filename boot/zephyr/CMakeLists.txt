@@ -230,6 +230,12 @@ elseif(CONFIG_BOOT_SIGNATURE_TYPE_NONE)
     ${TINYCRYPT_DIR}/source/sha256.c
     ${TINYCRYPT_DIR}/source/utils.c
   )
+
+  if(CONFIG_BOOT_IMG_HASH_ALG_SHA512)
+    # SHA-512 image hash, available with ML-DSA only.
+    zephyr_include_directories(${TINYCRYPT_SHA512_DIR}/include)
+    zephyr_sources(${TINYCRYPT_SHA512_DIR}/source/sha512.c)
+  endif()
 elseif(CONFIG_BOOT_SIGNATURE_TYPE_RSA)
   # Use mbedTLS provided by Zephyr for RSA signatures. (Its config file
   # is set using Kconfig.)
@@ -302,6 +308,95 @@ if(CONFIG_BOOT_USE_TINYCRYPT)
   endif()
 endif()
 
+if(CONFIG_BOOT_SIGNATURE_MLDSA)
+  # ML-DSA (FIPS 204) signature verification with mldsa-native, alone or
+  # hybrid with the classical signature type. See docs/pqc.md.
+
+  # Options ML-DSA does not support. Kconfig lets them be set with ML-DSA on
+  # purpose: a "depends on" would turn ML-DSA off with only a warning.
+  foreach(option BOOT_SIGNATURE_TYPE_PURE BOOT_HW_KEY BOOT_BUILTIN_KEY
+                 BOOT_DECOMPRESSION)
+    if(CONFIG_${option})
+      message(FATAL_ERROR "CONFIG_${option} is not supported with "
+        "CONFIG_BOOT_SIGNATURE_MLDSA. See docs/pqc.md.")
+    endif()
+  endforeach()
+  set(MCUBOOT_MLDSA_NATIVE_DIR "${MCUBOOT_DIR}/ext/mldsa-native" CACHE PATH
+    "mldsa-native source tree used to verify ML-DSA signatures")
+  if(NOT EXISTS "${MCUBOOT_MLDSA_NATIVE_DIR}/mldsa/mldsa_native.c")
+    message(FATAL_ERROR "
+      ------------------------------------------------------------------------
+      No such file: ${MCUBOOT_MLDSA_NATIVE_DIR}/mldsa/mldsa_native.c
+      CONFIG_BOOT_SIGNATURE_MLDSA needs the mldsa-native sources. Either run
+        git submodule update --init ext/mldsa-native
+      in the MCUboot repository, or, in a west workspace, list the submodule
+      on the mcuboot project in west.yml:
+        submodules:
+          - path: ext/mldsa-native
+      and run 'west update'. MCUBOOT_MLDSA_NATIVE_DIR selects another copy.
+      ------------------------------------------------------------------------")
+  endif()
+
+  # mldsa/ holds only mldsa_native.{c,h}, mldsa_native_config.h and the
+  # library's own src/ tree, so it is safe on the global include path.
+  zephyr_include_directories(${MCUBOOT_MLDSA_NATIVE_DIR}/mldsa)
+  zephyr_sources(
+    ${BOOT_DIR}/bootutil/src/image_mldsa.c
+    ${BOOT_DIR}/bootutil/src/bootutil_mldsa_native.c
+  )
+
+  if(CONFIG_BOOT_SIGNATURE_HYBRID_ALLOW_SINGLE)
+    message(WARNING "CONFIG_BOOT_SIGNATURE_HYBRID_ALLOW_SINGLE is enabled: this "
+      "bootloader also accepts images with only one valid signature and is NOT "
+      "quantum-resistant. Never ship it in a bootloader that cannot be updated.")
+    # image_mldsa.c repeats this with #warning; keep it a warning in builds
+    # that treat warnings as errors.
+    set_source_files_properties(${BOOT_DIR}/bootutil/src/image_mldsa.c
+      TARGET_DIRECTORY zephyr
+      PROPERTIES COMPILE_OPTIONS -Wno-error=cpp
+    )
+  endif()
+
+  if(NOT CONFIG_BOOT_MLDSA_44 AND NOT CONFIG_BOOT_IMG_HASH_ALG_SHA512)
+    if(CONFIG_BOOT_IMG_HASH_ALG_SHA512_ALLOW)
+      message(NOTICE "ML-DSA-${CONFIG_BOOT_MLDSA_LEVEL} with a SHA-256 image hash: "
+        "SHA-512 matches its security level better (CONFIG_BOOT_IMG_HASH_ALG_SHA512; "
+        "the application must then be signed with imgtool --sha 512, e.g. with "
+        "CONFIG_MCUBOOT_BOOTLOADER_USES_SHA512).")
+    else()
+      message(NOTICE "ML-DSA-${CONFIG_BOOT_MLDSA_LEVEL} with a SHA-256 image hash: "
+        "this classical signature type and crypto backend allow no SHA-512 "
+        "image hash, which would match ML-DSA-${CONFIG_BOOT_MLDSA_LEVEL} "
+        "better (see CONFIG_BOOT_IMG_HASH_ALG_SHA512 in docs/pqc.md).")
+    endif()
+  endif()
+
+  # The ML-DSA verification runs on the main stack. Worst-case stack of the
+  # verification alone (docs/pqc.md) and the CONFIG_MAIN_STACK_SIZE default,
+  # which adds MCUboot's own frames.
+  if(CONFIG_BOOT_MLDSA_REDUCE_RAM)
+    set(mldsa_stack_44 11674 16384)
+    set(mldsa_stack_65 12698 18432)
+    set(mldsa_stack_87 15053 20480)
+  else()
+    set(mldsa_stack_44 29491 36864)
+    set(mldsa_stack_65 45261 51200)
+    set(mldsa_stack_87 74957 81920)
+  endif()
+  list(GET mldsa_stack_${CONFIG_BOOT_MLDSA_LEVEL} 0 mldsa_verify_stack)
+  list(GET mldsa_stack_${CONFIG_BOOT_MLDSA_LEVEL} 1 mldsa_default_stack)
+  if(CONFIG_MAIN_STACK_SIZE LESS mldsa_verify_stack)
+    message(FATAL_ERROR "CONFIG_MAIN_STACK_SIZE=${CONFIG_MAIN_STACK_SIZE} is smaller "
+      "than the ML-DSA-${CONFIG_BOOT_MLDSA_LEVEL} verification alone needs "
+      "(about ${mldsa_verify_stack} bytes); the bootloader would crash on the "
+      "first signed image. Use at least ${mldsa_default_stack}.")
+  elseif(CONFIG_MAIN_STACK_SIZE LESS mldsa_default_stack)
+    message(WARNING "CONFIG_MAIN_STACK_SIZE=${CONFIG_MAIN_STACK_SIZE} is below "
+      "the ML-DSA-${CONFIG_BOOT_MLDSA_LEVEL} default of ${mldsa_default_stack}. "
+      "Measure the stack high-water mark before relying on it.")
+  endif()
+endif()
+
 if(CONFIG_MCUBOOT_SERIAL)
   zephyr_sources(
     ${BOOT_DIR}/zephyr/serial_adapter.c
@@ -340,26 +435,26 @@ if(CONFIG_BOOT_USB_DFU)
   zephyr_sources(usbd_dfu.c)
 endif()
 
-if(NOT CONFIG_BOOT_SIGNATURE_TYPE_NONE AND NOT CONFIG_BOOT_BUILTIN_KEY AND NOT
-  CONFIG_BOOT_SIGNATURE_KEY_FILE STREQUAL "")
+# Generates C sources with the public keys of a comma-separated list of PEM
+# files (imgtool getpub), adds them to the build and defines COUNT_DEFINE as
+# the number of keys. The first key is written to OUTPUT_PREFIX.c; key N >= 1
+# is written to OUTPUT_PREFIX-N.c with "_N" appended to its symbol names, and
+# must be a public key. Relative paths are resolved against
+# APPLICATION_CONFIG_DIR first, then against the MCUboot repository root.
+#
+#   mcuboot_generate_pubkeys(KEY_FILES <list> OUTPUT_PREFIX <name>
+#                            COUNT_DEFINE <macro> [LABEL <text>]
+#                            [DEFAULT_KEYS <path>...])
+function(mcuboot_generate_pubkeys)
+  cmake_parse_arguments(ARG "" "KEY_FILES;OUTPUT_PREFIX;COUNT_DEFINE;LABEL" "DEFAULT_KEYS" ${ARGN})
 
-  set(mcuboot_default_signature_files
-    ${MCUBOOT_DIR}/root-ec-p256-pkcs8.pem
-    ${MCUBOOT_DIR}/root-ec-p384.pem
-    ${MCUBOOT_DIR}/root-ec-p384-pkcs8.pem
-    ${MCUBOOT_DIR}/root-ed25519.pem
-    ${MCUBOOT_DIR}/root-rsa-2048.pem
-    ${MCUBOOT_DIR}/root-rsa-3072.pem
-    ${MCUBOOT_DIR}/root-ec-p256.pem
-  )
-
-  # Keys are comma-separated in CONFIG_BOOT_SIGNATURE_KEY_FILE (semicolons do
-  # not survive sysbuild); convert to a CMake list (semicolon-separated) here.
-  string(REPLACE "," ";" mcuboot_key_files "${CONFIG_BOOT_SIGNATURE_KEY_FILE}")
-  list(LENGTH mcuboot_key_files mcuboot_sign_key_count)
+  # Keys are comma-separated (semicolons do not survive sysbuild); convert to
+  # a CMake list (semicolon-separated) here.
+  string(REPLACE "," ";" key_files "${ARG_KEY_FILES}")
+  list(LENGTH key_files key_count)
 
   set(key_index 0)
-  foreach(raw_key_path IN LISTS mcuboot_key_files)
+  foreach(raw_key_path IN LISTS key_files)
     string(CONFIGURE "${raw_key_path}" key_path)
 
     if(IS_ABSOLUTE ${key_path})
@@ -371,23 +466,22 @@ if(NOT CONFIG_BOOT_SIGNATURE_TYPE_NONE AND NOT CONFIG_BOOT_BUILTIN_KEY AND NOT
     endif()
 
     if(key_index EQUAL 0)
-      set(signing_key_file ${resolved_key_path})
       set(name_suffix_arg "")
-      set(generated_pubkey ${ZEPHYR_BINARY_DIR}/autogen-pubkey.c)
+      set(generated_pubkey ${ZEPHYR_BINARY_DIR}/${ARG_OUTPUT_PREFIX}.c)
       set(keyinfo_check_command "")
-      message("MCUBoot bootloader key file: ${resolved_key_path}")
-      if(${resolved_key_path} IN_LIST mcuboot_default_signature_files)
+      message("MCUBoot bootloader${ARG_LABEL} key file: ${resolved_key_path}")
+      if(${resolved_key_path} IN_LIST ARG_DEFAULT_KEYS)
         message(WARNING "WARNING: Using default MCUboot signing key file, this file is for debug use only and is not secure!")
       endif()
     else()
       set(name_suffix_arg "--name-suffix" "_${key_index}")
-      set(generated_pubkey ${ZEPHYR_BINARY_DIR}/autogen-pubkey-${key_index}.c)
+      set(generated_pubkey ${ZEPHYR_BINARY_DIR}/${ARG_OUTPUT_PREFIX}-${key_index}.c)
       set(keyinfo_check_command
         COMMAND ${PYTHON_EXECUTABLE} ${MCUBOOT_DIR}/scripts/imgtool.py
           keyinfo --key ${resolved_key_path} --require public
       )
-      message("MCUBoot bootloader verification key file #${key_index}: ${resolved_key_path}")
-      if(${resolved_key_path} IN_LIST mcuboot_default_signature_files)
+      message("MCUBoot bootloader${ARG_LABEL} verification key file #${key_index}: ${resolved_key_path}")
+      if(${resolved_key_path} IN_LIST ARG_DEFAULT_KEYS)
         message(WARNING "WARNING: Using default MCUboot signing key file for verification key #${key_index}, this file is for debug use only and is not secure!")
       endif()
     endif()
@@ -408,9 +502,53 @@ if(NOT CONFIG_BOOT_SIGNATURE_TYPE_NONE AND NOT CONFIG_BOOT_BUILTIN_KEY AND NOT
     target_sources(app PRIVATE ${generated_pubkey})
     math(EXPR key_index "${key_index} + 1")
   endforeach()
-  target_compile_definitions(app PRIVATE MCUBOOT_SIGN_KEY_COUNT=${mcuboot_sign_key_count})
+  target_compile_definitions(app PRIVATE ${ARG_COUNT_DEFINE}=${key_count})
+endfunction()
+
+if(NOT CONFIG_BOOT_SIGNATURE_TYPE_NONE AND NOT CONFIG_BOOT_BUILTIN_KEY AND NOT
+  CONFIG_BOOT_SIGNATURE_KEY_FILE STREQUAL "")
+
+  set(mcuboot_default_signature_files
+    ${MCUBOOT_DIR}/root-ec-p256-pkcs8.pem
+    ${MCUBOOT_DIR}/root-ec-p384.pem
+    ${MCUBOOT_DIR}/root-ec-p384-pkcs8.pem
+    ${MCUBOOT_DIR}/root-ed25519.pem
+    ${MCUBOOT_DIR}/root-rsa-2048.pem
+    ${MCUBOOT_DIR}/root-rsa-3072.pem
+    ${MCUBOOT_DIR}/root-ec-p256.pem
+  )
+
+  mcuboot_generate_pubkeys(
+    KEY_FILES "${CONFIG_BOOT_SIGNATURE_KEY_FILE}"
+    OUTPUT_PREFIX autogen-pubkey
+    COUNT_DEFINE MCUBOOT_SIGN_KEY_COUNT
+    DEFAULT_KEYS ${mcuboot_default_signature_files}
+  )
 elseif(CONFIG_BOOT_BUILTIN_KEY)
   target_compile_definitions(app PRIVATE MCUBOOT_SIGN_KEY_COUNT=1)
+endif()
+
+if(CONFIG_BOOT_SIGNATURE_MLDSA AND NOT CONFIG_BOOT_MLDSA_KEY_FILE STREQUAL "")
+  string(REPLACE "," ";" mcuboot_mldsa_key_files "${CONFIG_BOOT_MLDSA_KEY_FILE}")
+  list(LENGTH mcuboot_mldsa_key_files mcuboot_mldsa_key_count)
+  if(CONFIG_BOOT_BYPASS_KEY_MATCH AND mcuboot_mldsa_key_count GREATER 1)
+    message(FATAL_ERROR "CONFIG_BOOT_BYPASS_KEY_MATCH uses only the first ML-DSA key, "
+      "but CONFIG_BOOT_MLDSA_KEY_FILE lists ${mcuboot_mldsa_key_count} keys.")
+  endif()
+
+  # Every key must be of the configured parameter set: imgtool names a key
+  # mldsa<level>_pub_key after its own level, so a key of another level fails
+  # to link with "undefined reference to mldsa<level>_pub_key".
+  mcuboot_generate_pubkeys(
+    KEY_FILES "${CONFIG_BOOT_MLDSA_KEY_FILE}"
+    OUTPUT_PREFIX autogen-mldsa-pubkey
+    COUNT_DEFINE MCUBOOT_MLDSA_KEY_COUNT
+    LABEL " ML-DSA"
+    DEFAULT_KEYS
+      ${MCUBOOT_DIR}/root-mldsa-44.pem
+      ${MCUBOOT_DIR}/root-mldsa-65.pem
+      ${MCUBOOT_DIR}/root-mldsa-87.pem
+  )
 endif()
 
 if(CONFIG_BOOT_ENCRYPTION_KEY_FILE AND NOT CONFIG_BOOT_ENCRYPTION_KEY_FILE STREQUAL "")
@@ -730,6 +868,28 @@ if(SYSBUILD)
       set(boot_tlv_estimate 144)
     else()
       set(boot_tlv_estimate 40)
+    endif()
+
+    if(CONFIG_BOOT_SIGNATURE_MLDSA)
+      # ML-DSA key hash TLV and signature TLV, on top of the classical ones.
+      if(CONFIG_BOOT_IMG_HASH_ALG_SHA512)
+        set(mldsa_hash_size 64)
+      else()
+        set(mldsa_hash_size 32)
+      endif()
+      if(CONFIG_BOOT_MLDSA_44)
+        set(mldsa_sig_size 2420)
+      elseif(CONFIG_BOOT_MLDSA_65)
+        set(mldsa_sig_size 3309)
+      else()
+        set(mldsa_sig_size 4627)
+      endif()
+      math(EXPR boot_tlv_estimate
+        "${boot_tlv_estimate} + 4 + ${mldsa_hash_size} + 4 + ${mldsa_sig_size}")
+      if(CONFIG_BOOT_IMG_HASH_ALG_SHA512)
+        # The estimates above assume SHA-256 image and key hashes.
+        math(EXPR boot_tlv_estimate "${boot_tlv_estimate} + 64")
+      endif()
     endif()
 
     if(CONFIG_BOOT_ENCRYPT_RSA OR CONFIG_BOOT_ENCRYPT_EC256 OR CONFIG_BOOT_ENCRYPT_X25519)
