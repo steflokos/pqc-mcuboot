@@ -118,3 +118,142 @@ tests:
     integration_platforms:
       - nrf52840dk/nrf52840
     tags: bootloader_mcuboot
+  # ML-DSA (FIPS 204) image signatures, alone and hybrid. See docs/pqc.md.
+  # The first two run on every listed board (Cortex-M0+/M4/M4F/M7/M33,
+  # internal and external flash); the others on two boards with a 64 KB
+  # MCUboot partition. nrf52840dk (from "common") has a 48 KB one, too small
+  # for the Ed25519 and PSA hybrids, which use the 72 KB layout of
+  # nrf52840dk_nrf52840_big.overlay there.
+  sample.bootloader.mcuboot.mldsa44:
+    extra_configs:
+      - CONFIG_BOOT_SIGNATURE_TYPE_NONE=y
+      - CONFIG_BOOT_SIGNATURE_MLDSA=y
+    platform_allow: &mldsa_boards
+      - nrf52840dk/nrf52840
+      - nrf5340dk/nrf5340/cpuapp
+      - frdm_k64f
+      - mimxrt1060_evk/mimxrt1062/qspi
+      - disco_l475_iot1
+      - nucleo_u575zi_q/stm32u575xx
+      - arduino_uno_q/stm32u585xx
+      - frdm_mcxc444
+    integration_platforms: &mldsa_integration
+      - frdm_k64f
+      - nucleo_u575zi_q/stm32u575xx
+  sample.bootloader.mcuboot.mldsa65.hybrid_ecdsa:
+    extra_configs:
+      - CONFIG_BOOT_SIGNATURE_TYPE_ECDSA_P256=y
+      - CONFIG_BOOT_SIGNATURE_MLDSA=y
+      - CONFIG_BOOT_MLDSA_65=y
+    platform_allow: *mldsa_boards
+    integration_platforms: *mldsa_integration
+  sample.bootloader.mcuboot.mldsa65:
+    extra_configs:
+      - CONFIG_BOOT_SIGNATURE_TYPE_NONE=y
+      - CONFIG_BOOT_SIGNATURE_MLDSA=y
+      - CONFIG_BOOT_MLDSA_65=y
+    platform_allow: *mldsa_integration
+    integration_platforms: *mldsa_integration
+  sample.bootloader.mcuboot.mldsa65.sha512:
+    extra_configs:
+      - CONFIG_BOOT_SIGNATURE_TYPE_NONE=y
+      - CONFIG_BOOT_SIGNATURE_MLDSA=y
+      - CONFIG_BOOT_MLDSA_65=y
+      - CONFIG_BOOT_IMG_HASH_ALG_SHA512=y
+    platform_allow: *mldsa_integration
+    integration_platforms: *mldsa_integration
+  sample.bootloader.mcuboot.mldsa87:
+    extra_configs:
+      - CONFIG_BOOT_SIGNATURE_TYPE_NONE=y
+      - CONFIG_BOOT_SIGNATURE_MLDSA=y
+      - CONFIG_BOOT_MLDSA_87=y
+    platform_allow: *mldsa_integration
+    integration_platforms: *mldsa_integration
+  sample.bootloader.mcuboot.mldsa87.sha512:
+    extra_configs:
+      - CONFIG_BOOT_SIGNATURE_TYPE_NONE=y
+      - CONFIG_BOOT_SIGNATURE_MLDSA=y
+      - CONFIG_BOOT_MLDSA_87=y
+      - CONFIG_BOOT_IMG_HASH_ALG_SHA512=y
+    platform_allow: *mldsa_integration
+    integration_platforms: *mldsa_integration
+  sample.bootloader.mcuboot.mldsa87.hybrid_ed25519_sha512:
+    extra_configs:
+      - CONFIG_BOOT_SIGNATURE_TYPE_ED25519=y
+      - CONFIG_BOOT_SIGNATURE_MLDSA=y
+      - CONFIG_BOOT_MLDSA_87=y
+      - CONFIG_BOOT_IMG_HASH_ALG_SHA512=y
+    platform_allow: *mldsa_integration
+    integration_platforms: *mldsa_integration
+    extra_args: &mldsa_big_nrf52840
+      - platform:nrf52840dk/nrf52840:EXTRA_DTC_OVERLAY_FILE=boards/nrf52840dk_nrf52840_big.overlay
+  sample.bootloader.mcuboot.mldsa44.hybrid_rsa2048:
+    extra_configs:
+      - CONFIG_BOOT_SIGNATURE_TYPE_RSA=y
+      - CONFIG_BOOT_SIGNATURE_TYPE_RSA_LEN=2048
+      - CONFIG_BOOT_SIGNATURE_MLDSA=y
+    platform_allow: *mldsa_integration
+    integration_platforms: *mldsa_integration
+  sample.bootloader.mcuboot.mldsa87.hybrid_rsa3072:
+    extra_configs:
+      - CONFIG_BOOT_SIGNATURE_TYPE_RSA=y
+      - CONFIG_BOOT_SIGNATURE_TYPE_RSA_LEN=3072
+      - CONFIG_BOOT_SIGNATURE_MLDSA=y
+      - CONFIG_BOOT_MLDSA_87=y
+    platform_allow: *mldsa_integration
+    integration_platforms: *mldsa_integration
+  sample.bootloader.mcuboot.mldsa44.hybrid_ecdsa_psa:
+    extra_configs:
+      - CONFIG_BOOT_SIGNATURE_TYPE_ECDSA_P256=y
+      - CONFIG_BOOT_ECDSA_PSA=y
+      - CONFIG_BOOT_SIGNATURE_MLDSA=y
+    platform_allow: *mldsa_integration
+    integration_platforms: *mldsa_integration
+    extra_args: *mldsa_big_nrf52840
+  sample.bootloader.mcuboot.mldsa65.transition:
+    extra_configs:
+      - CONFIG_BOOT_SIGNATURE_TYPE_ECDSA_P256=y
+      - CONFIG_BOOT_SIGNATURE_MLDSA=y
+      - CONFIG_BOOT_MLDSA_65=y
+      - CONFIG_BOOT_SIGNATURE_HYBRID_ALLOW_SINGLE=y
+    platform_allow: *mldsa_integration
+    integration_platforms: *mldsa_integration
+  sample.bootloader.mcuboot.mldsa44.context_double_verify:
+    extra_configs:
+      - CONFIG_BOOT_SIGNATURE_TYPE_NONE=y
+      - CONFIG_BOOT_SIGNATURE_MLDSA=y
+      - CONFIG_BOOT_MLDSA_CONTEXT="mcuboot-test"
+      - CONFIG_BOOT_MLDSA_DOUBLE_VERIFY=y
+      - CONFIG_BOOT_FIH_PROFILE_MEDIUM=y
+    platform_allow: *mldsa_integration
+    integration_platforms: *mldsa_integration
+  sample.bootloader.mcuboot.mldsa44.two_keys:
+    extra_configs:
+      - CONFIG_BOOT_SIGNATURE_TYPE_ED25519=y
+      - CONFIG_BOOT_SIGNATURE_MLDSA=y
+      - CONFIG_BOOT_MLDSA_KEY_FILE="root-mldsa-44.pem,root-mldsa-44-2-pub.pem"
+    platform_allow: *mldsa_integration
+    integration_platforms: *mldsa_integration
+    extra_args: *mldsa_big_nrf52840
+  sample.bootloader.mcuboot.mldsa44.no_reduce_ram:
+    extra_configs:
+      - CONFIG_BOOT_SIGNATURE_TYPE_NONE=y
+      - CONFIG_BOOT_SIGNATURE_MLDSA=y
+      - CONFIG_BOOT_MLDSA_REDUCE_RAM=n
+    platform_allow: *mldsa_integration
+    integration_platforms: *mldsa_integration
+  sample.bootloader.mcuboot.mldsa44.swap_move:
+    extra_args:
+      - EXTRA_CONF_FILE="swap_move.conf"
+    extra_configs:
+      - CONFIG_BOOT_SIGNATURE_TYPE_NONE=y
+      - CONFIG_BOOT_SIGNATURE_MLDSA=y
+    platform_allow: *mldsa_integration
+    integration_platforms: *mldsa_integration
+  sample.bootloader.mcuboot.mldsa44.overwrite_only:
+    extra_configs:
+      - CONFIG_BOOT_SIGNATURE_TYPE_ECDSA_P256=y
+      - CONFIG_BOOT_SIGNATURE_MLDSA=y
+      - CONFIG_BOOT_UPGRADE_ONLY=y
+    platform_allow: *mldsa_integration
+    integration_platforms: *mldsa_integration

@@ -546,6 +546,8 @@ if(CONFIG_BOOT_SIGNATURE_MLDSA AND NOT CONFIG_BOOT_MLDSA_KEY_FILE STREQUAL "")
     LABEL " ML-DSA"
     DEFAULT_KEYS
       ${MCUBOOT_DIR}/root-mldsa-44.pem
+      ${MCUBOOT_DIR}/root-mldsa-44-2.pem
+      ${MCUBOOT_DIR}/root-mldsa-44-2-pub.pem
       ${MCUBOOT_DIR}/root-mldsa-65.pem
       ${MCUBOOT_DIR}/root-mldsa-87.pem
   )
