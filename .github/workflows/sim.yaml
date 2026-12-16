@@ -85,6 +85,14 @@ jobs:
         - "ram-load enc-aes256-kw sig-ecdsa-mbedtls multiimage"
         - "custom-crypto,custom-crypto overwrite-only,custom-crypto validate-primary-slot,custom-crypto swap-offset"
         - "custom-enc-crypto,custom-enc-crypto validate-primary-slot,custom-enc-crypto swap-offset validate-primary-slot max-align-32"
+        # ML-DSA (FIPS 204), alone and hybrid with a classical signature;
+        # see docs/pqc.md.  Same rows as ci/pqc_docker/pqc_run.sh.
+        - "sig-mldsa44,sig-mldsa65,sig-mldsa87,sig-mldsa65 sha512,sig-mldsa87 sha512"
+        - "sig-mldsa65 overwrite-only,sig-mldsa65 swap-move,sig-mldsa65 swap-offset,sig-mldsa65 validate-primary-slot"
+        - "sig-mldsa65 validate-primary-slot ram-load,sig-mldsa65 validate-primary-slot direct-xip,sig-mldsa65 multiimage"
+        - "sig-ed25519 sig-mldsa65,sig-ed25519 sig-mldsa65 sig-hybrid-allow-single,sig-ecdsa sig-mldsa44,sig-rsa sig-mldsa44"
+        - "sig-ed25519 sig-mldsa65 enc-x25519 validate-primary-slot,sig-rsa sig-mldsa65 enc-kw validate-primary-slot,sig-ecdsa sig-mldsa65 hw-rollback-protection multiimage"
+        - "sig-ecdsa-psa sig-p384 sig-mldsa87,sig-ed25519 sig-mldsa65 mldsa-context,sig-ecdsa sig-mldsa65 mldsa-double-verify,sig-mldsa87 mldsa-no-reduce-ram"
     runs-on: ubuntu-latest
     env:
       MULTI_FEATURES: ${{ matrix.features }}
