@@ -1,0 +1,115 @@
+Test-only TF-M changes for running MCUboot's fault-injection (FIH) kit with
+ML-DSA and hybrid image signatures.  Applied by ci/pqc_docker/fih.sh to
+TF-M ef7e8f34b48100c9ab0d169980e84d37d6b3c8b9 (ci/fih-tests_config.sh),
+for every row but classical, which builds TF-M unpatched.
+
+- bl2: MCUBOOT_SIGN_MLDSA_LEVEL, MCUBOOT_SIGN_HYBRID_ALLOW_SINGLE and
+  MCUBOOT_MLDSA_DOUBLE_VERIFY options, passed to MCUboot as defines.
+- bl2: link the ML-DSA test key table (ci/pqc_docker/fih/tfm_mldsa_keys.c).
+- wrapper.py: add an ML-DSA signature when MCUBOOT_PQ_KEY names a key.
+- keys.c: define bootutil_key_cnt for EC keys embedded without
+  MCUBOOT_BUILTIN_KEY (missing upstream; the hybrid rows need that mode).
+- AN521: 24 KiB BL2 stack, which ML-DSA verification needs.
+
+diff --git a/bl2/CMakeLists.txt b/bl2/CMakeLists.txt
+index 4edc01394..6239ebdb8 100644
+--- a/bl2/CMakeLists.txt
++++ b/bl2/CMakeLists.txt
+@@ -32,6 +32,12 @@ target_compile_definitions(bl2_crypto_config
+         $<${is_rsa_signature}:MCUBOOT_SIGN_RSA_LEN=${SIG_LEN}>
+         $<${is_ec_signature}:MCUBOOT_SIGN_EC${SIG_LEN}>
+         $<$<BOOL:${MCUBOOT_USE_PSA_CRYPTO}>:MCUBOOT_USE_PSA_CRYPTO>
++        # ML-DSA (FIPS 204) image signatures, on their own axis: together with
++        # MCUBOOT_SIGNATURE_TYPE they give a hybrid build.
++        $<$<BOOL:${MCUBOOT_SIGN_MLDSA_LEVEL}>:MCUBOOT_SIGN_MLDSA>
++        $<$<BOOL:${MCUBOOT_SIGN_MLDSA_LEVEL}>:MCUBOOT_SIGN_MLDSA_LEVEL=${MCUBOOT_SIGN_MLDSA_LEVEL}>
++        $<$<BOOL:${MCUBOOT_SIGN_HYBRID_ALLOW_SINGLE}>:MCUBOOT_SIGN_HYBRID_ALLOW_SINGLE>
++        $<$<BOOL:${MCUBOOT_MLDSA_DOUBLE_VERIFY}>:MCUBOOT_MLDSA_DOUBLE_VERIFY>
+ )
+ 
+ target_include_directories(bl2_crypto_config
+diff --git a/bl2/ext/mcuboot/CMakeLists.txt b/bl2/ext/mcuboot/CMakeLists.txt
+index c12ef80f7..6ce5a6d87 100644
+--- a/bl2/ext/mcuboot/CMakeLists.txt
++++ b/bl2/ext/mcuboot/CMakeLists.txt
+@@ -29,8 +29,21 @@ if (CONFIG_TFM_BOOT_STORE_MEASUREMENTS AND CONFIG_TFM_BOOT_STORE_ENCODED_MEASURE
+     set(MCUBOOT_MEASURED_BOOT ON)
+ endif()
+ 
++if (MCUBOOT_SIGN_MLDSA_LEVEL)
++    # Makes MCUboot's bootutil library build its ML-DSA sources.
++    set(MCUBOOT_SIGN_MLDSA ON)
++endif()
++
+ add_subdirectory("${MCUBOOT_PATH}/boot/bootutil" bootutil)
+ 
++if (MCUBOOT_SIGN_MLDSA_LEVEL)
++    # bootutil_mldsa_keys[]: the ML-DSA test key, root-mldsa-<level>.pem.
++    target_sources(bl2
++        PRIVATE
++            ${MCUBOOT_PATH}/ci/pqc_docker/fih/tfm_mldsa_keys.c
++    )
++endif()
++
+ target_include_directories(bootutil
+     PUBLIC
+         include
+diff --git a/bl2/ext/mcuboot/keys.c b/bl2/ext/mcuboot/keys.c
+index d506ef94e..57a047a5b 100644
+--- a/bl2/ext/mcuboot/keys.c
++++ b/bl2/ext/mcuboot/keys.c
+@@ -511,6 +511,8 @@ const struct bootutil_key bootutil_keys[] = {
+     },
+ #endif /* MCUBOOT_IMAGE_NUMBER > 3 */
+ };
++/* Missing upstream for EC keys embedded without MCUBOOT_BUILTIN_KEY. */
++const int bootutil_key_cnt = MCUBOOT_IMAGE_NUMBER;
+ #endif /* MCUBOOT_SIGN_RSA */
+ #endif /* HAVE_KEYS */
+ 
+diff --git a/bl2/ext/mcuboot/mcuboot_default_config.cmake b/bl2/ext/mcuboot/mcuboot_default_config.cmake
+index 1f70e6d4a..f6bf665d7 100644
+--- a/bl2/ext/mcuboot/mcuboot_default_config.cmake
++++ b/bl2/ext/mcuboot/mcuboot_default_config.cmake
+@@ -51,6 +51,9 @@ endif()
+ # and KEY_NS will either have to be updated manually or removed from the cache.
+ # `cmake .. -UMCUBOOT_KEY_S -UMCUBOOT_KEY_NS`. Once removed from the cache it
+ # will be set to default again.
++set(MCUBOOT_SIGN_MLDSA_LEVEL            ""          CACHE STRING    "ML-DSA parameter set for image signatures [\"\", 44, 65, 87]; with MCUBOOT_SIGNATURE_TYPE the build is hybrid")
++set(MCUBOOT_SIGN_HYBRID_ALLOW_SINGLE    OFF         CACHE BOOL      "Hybrid transition mode: also accept images with only one of the two signatures")
++set(MCUBOOT_MLDSA_DOUBLE_VERIFY         OFF         CACHE BOOL      "Verify each ML-DSA signature twice (fault-injection hardening)")
+ set(MCUBOOT_SIGNATURE_TYPE              "RSA-3072"       CACHE STRING    "Algorithm to use for signature validation [RSA-2048, RSA-3072, EC-P256, EC-P384]")
+ set(MCUBOOT_GENERATE_SIGNING_KEYPAIR    OFF              CACHE BOOL      "Generate new keypair for signing and use that instead of MCUBOOT_KEY_S and MCUBOOT_KEY_NS")
+ set(MCUBOOT_KEY_S                       "${CMAKE_SOURCE_DIR}/bl2/ext/mcuboot/root-${MCUBOOT_SIGNATURE_TYPE}.pem" CACHE FILEPATH "Path to key with which to sign secure binary")
+diff --git a/bl2/ext/mcuboot/scripts/wrapper/wrapper.py b/bl2/ext/mcuboot/scripts/wrapper/wrapper.py
+index 378be606e..0dc96169f 100644
+--- a/bl2/ext/mcuboot/scripts/wrapper/wrapper.py
++++ b/bl2/ext/mcuboot/scripts/wrapper/wrapper.py
+@@ -136,8 +136,12 @@ def wrap(key, align, version, header_size, pad_header, layout, pad, confirm,
+             # FIXME
+             raise click.UsageError("Signing and encryption must use the same "
+                                    "type of key")
++    # Hybrid signing: MCUBOOT_PQ_KEY names an ML-DSA private key whose
++    # signature imgtool adds after the classical one.
++    pq_key_file = os.environ.get('MCUBOOT_PQ_KEY')
++    pq_key = imgtool.main.load_key(pq_key_file) if pq_key_file else None
+     img.create(key, public_key_format, enckey, dependencies, record_sw_type,
+-               None, encrypt_keylen=int(encrypt_keylen))
++               None, encrypt_keylen=int(encrypt_keylen), pq_key=pq_key)
+     img.save(outfile, hex_addr)
+ 
+ 
+diff --git a/platform/ext/target/arm/mps2/an521/partition/region_defs.h b/platform/ext/target/arm/mps2/an521/partition/region_defs.h
+index f2653b505..aa55d34f6 100644
+--- a/platform/ext/target/arm/mps2/an521/partition/region_defs.h
++++ b/platform/ext/target/arm/mps2/an521/partition/region_defs.h
+@@ -20,7 +20,8 @@
+ #include "flash_layout.h"
+ 
+ #define BL2_HEAP_SIZE           (0x00001000)
+-#define BL2_MSP_STACK_SIZE      (0x00001800)
++/* ML-DSA verification needs 11-15 KiB of stack on top of the usual BL2 use. */
++#define BL2_MSP_STACK_SIZE      (0x00006000)
+ 
+ #ifdef ENABLE_HEAP
+ #define S_HEAP_SIZE             (0x00000200)

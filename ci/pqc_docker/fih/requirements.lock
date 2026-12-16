@@ -1,0 +1,5 @@
+# Extra Python packages for building TF-M in the FIH stage, the same set
+# MCUboot's own FIH image installs (ci/fih_test_docker/docker-build).
+# imgtool itself comes from this checkout, not PyPI.
+pyasn1==0.6.5
+pyhsslms==2.0.1

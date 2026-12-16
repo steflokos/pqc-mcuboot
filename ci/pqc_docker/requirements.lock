@@ -1,0 +1,21 @@
+# Generated from requirements.in inside rust:1.100.1-trixie (Python 3.13.5).
+# Regenerate with: ci/pqc_docker/run.sh lock
+attrs==26.1.0
+cbor2==6.3.0
+cffi==2.1.1
+click==8.5.1
+cryptography==51.0.1
+iniconfig==2.3.1
+intelhex==2.3.0
+Jinja2==3.1.6
+jsonschema==4.26.0
+jsonschema-specifications==2025.9.1
+MarkupSafe==3.0.4
+packaging==26.4
+pluggy==1.7.0
+pycparser==3.12
+Pygments==2.21.0
+pytest==9.2.0
+PyYAML==6.0.5
+referencing==0.37.0
+rpds-py==2026.9.1

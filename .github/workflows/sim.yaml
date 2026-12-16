@@ -121,3 +121,29 @@ jobs:
     - name: Sim run
       run: |
         ./ci/sim_run.sh
+
+  imgtool-interop:
+    # Boot images signed by imgtool (pyca/OpenSSL ML-DSA) in simulator
+    # builds (mldsa-native verifier), valid and tampered, strict and
+    # transition mode: the simulator rows above sign their images in Rust.
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        submodules: recursive
+    - name: Set up Python
+      uses: actions/setup-python@v6
+      with:
+        python-version: "3.13"
+    - name: Install imgtool dependencies
+      # The pinned set of the ML-DSA test container (cryptography with
+      # ML-DSA, OpenSSL >= 3.5 in the wheel).
+      run: |
+        pip install -r ci/pqc_docker/requirements.lock
+    - name: Install stable Rust
+      uses: actions-rs/toolchain@v1
+      with:
+        toolchain: stable
+    - name: imgtool to simulator
+      run: |
+        ./ci/pqc_docker/interop.sh

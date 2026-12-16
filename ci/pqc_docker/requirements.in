@@ -1,0 +1,17 @@
+# Direct Python dependencies of the PQC test container.
+# requirements.lock is generated from this file inside the container base
+# image (see ci/pqc_docker/README.md) and is what the image installs.
+
+# imgtool runtime (scripts/setup.py) -- cryptography >= 48 provides ML-DSA
+cryptography==51.0.1
+intelhex
+click
+cbor2
+pyyaml
+
+# imgtool tests
+pytest
+
+# Mbed TLS 4.x CMake code generation (sim feature mbedtls-v4)
+jinja2
+jsonschema
