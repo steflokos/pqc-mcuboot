@@ -32,6 +32,9 @@ from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X
 from .ecdsa import ECDSA256P1, ECDSA384P1, ECDSA256P1Public, ECDSA384P1Public, ECDSAUsageError
 from .ed25519 import Ed25519, Ed25519Public, Ed25519UsageError
 from .general import DigestSigner, PayloadSigner
+from .mldsa import MLDSA, MLDSAPublic, MLDSAUsageError, mldsa_supported
+from .mldsa import is_private as _mldsa_is_private
+from .mldsa import level_of as _mldsa_level_of
 from .rsa import RSA, RSA_KEY_SIZES, RSAPublic, RSAUsageError
 from .x25519 import X25519, X25519Public, X25519UsageError
 
@@ -45,6 +48,9 @@ __all__ = [
     "Ed25519",
     "Ed25519Public",
     "Ed25519UsageError",
+    "MLDSA",
+    "MLDSAPublic",
+    "MLDSAUsageError",
     "PayloadSigner",
     "RSA",
     "RSA_KEY_SIZES",
@@ -53,6 +59,7 @@ __all__ = [
     "X25519",
     "X25519Public",
     "X25519UsageError",
+    "mldsa_supported",
 ]
 
 
@@ -119,5 +126,7 @@ def load(path, passwd=None):
         return X25519(pk)
     elif isinstance(pk, X25519PublicKey):
         return X25519Public(pk)
+    elif _mldsa_level_of(pk) is not None:
+        return MLDSA(pk) if _mldsa_is_private(pk) else MLDSAPublic(pk)
     else:
         raise Exception("Unknown key type: " + str(type(pk)))

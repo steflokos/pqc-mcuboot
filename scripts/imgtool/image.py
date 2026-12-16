@@ -79,6 +79,9 @@ TLV_VALUES = {
         'RSA3072': 0x23,
         'ED25519': 0x24,
         'SIG_PURE': 0x25,
+        'MLDSA44': 0x26,
+        'MLDSA65': 0x27,
+        'MLDSA87': 0x28,
         'ENCRSA2048': 0x30,
         'ENCKW': 0x31,
         'ENCEC256': 0x32,
@@ -195,7 +198,11 @@ ALLOWED_KEY_SHA = {
     # This two are set to 256 for compatibility, the right would be 512
     keys.Ed25519            : ['256', '512'],
     keys.Ed25519Public      : ['256', '512'],
-    keys.X25519             : ['256', '512']
+    keys.X25519             : ['256', '512'],
+    # ML-DSA signs the digest; SHA-512 is recommended for ML-DSA-65/87
+    # (docs/pqc.md), SHA-256 stays the default to match default bootloaders.
+    keys.MLDSA              : ['256', '384', '512'],
+    keys.MLDSAPublic        : ['256', '384', '512'],
 }
 
 ALLOWED_PURE_KEY_SHA = {
@@ -239,6 +246,38 @@ def key_and_user_sha_to_alg_and_tlv(key, user_sha, is_pure = False):
         f"Key {key.sig_type()} can not be used with --sha {user_sha}; "
         "allowed sha are one of {allowed}"
     ) from None
+
+
+def is_mldsa_key(key):
+    return isinstance(key, (keys.MLDSA, keys.MLDSAPublic))
+
+
+def check_pq_signing(key, pq_key, public_key_format, fixed_sig,
+                     vector_to_sign, is_pure):
+    """Reject ML-DSA uses that MCUboot does not support (yet)."""
+    if is_mldsa_key(key) or is_mldsa_key(pq_key):
+        if is_pure:
+            raise click.UsageError("ML-DSA signs the image digest; --pure is "
+                                   "not supported with ML-DSA keys")
+        if public_key_format == 'full':
+            raise click.UsageError("ML-DSA keys are identified by hash only; "
+                                   "use --public-key-format hash")
+    if pq_key is None:
+        return
+    if not is_mldsa_key(pq_key):
+        raise click.UsageError("--pq-key must be an ML-DSA key")
+    if not isinstance(pq_key, keys.DigestSigner):
+        raise click.UsageError("--pq-key needs the ML-DSA private key")
+    if key is None:
+        raise click.UsageError("--pq-key adds a second signature: give the "
+                               "classical key with -k (for an ML-DSA-only "
+                               "image, pass the ML-DSA key with -k alone)")
+    if is_mldsa_key(key):
+        raise click.UsageError("-k and --pq-key are both ML-DSA keys; a hybrid "
+                               "image needs a classical -k key")
+    if fixed_sig is not None or vector_to_sign is not None:
+        raise click.UsageError("--pq-key can not be combined with --fix-sig "
+                               "or --vector-to-sign")
 
 
 def get_digest(tlv_type, hash_region):
@@ -300,6 +339,7 @@ class Image:
         self.image_hash = None
         self.image_size = None
         self.signature = None
+        self.pq_signature = None
         self.version = version or versmod.decode_version("0")
         self.header_size = header_size
         self.pad_header = pad_header
@@ -517,12 +557,18 @@ class Image:
                compression_type=None, encrypt_keylen=128, clear=False,
                fixed_sig=None, pub_key=None, vector_to_sign=None,
                user_sha='auto', hmac_sha='auto', is_pure=False, keep_comp_size=False,
-               dont_encrypt=False):
+               dont_encrypt=False, pq_key=None):
         self.enckey = enckey
+
+        check_pq_signing(key, pq_key, public_key_format, fixed_sig,
+                         vector_to_sign, is_pure)
 
         # key decides on sha, then pub_key; of both are none default is used
         check_key = key if key is not None else pub_key
         hash_algorithm, hash_tlv = key_and_user_sha_to_alg_and_tlv(check_key, user_sha, is_pure)
+        if pq_key is not None and not tlv_matches_key_type(TLV_VALUES[hash_tlv], pq_key):
+            raise click.UsageError(
+                f"Key {pq_key.sig_type()} can not be used with {hash_tlv}")
 
         # Calculate the hash of the public key
         if key is not None:
@@ -738,6 +784,16 @@ class Image:
                     "Can not sign using key and provide fixed-signature at the same time"
                 )
 
+        if pq_key is not None:
+            # Hybrid: the ML-DSA signature goes after the classical one and
+            # signs the same digest, with its own key hash in front of it.
+            sha = hash_algorithm()
+            sha.update(pq_key.get_public_bytes())
+            tlv.add('KEYHASH', sha.digest())
+            pq_sig = pq_key.sign_digest(message)
+            tlv.add(pq_key.sig_tlv(), pq_sig)
+            self.pq_signature = pq_sig
+
         # At this point the image was hashed + signed, we can remove the
         # protected TLVs from the payload (will be re-added later)
         if protected_tlv_off is not None:
@@ -895,7 +951,30 @@ class Image:
         self.payload += pbytes
 
     @staticmethod
-    def verify(imgfile, key):
+    def verify(imgfile, key, pq_key=None):
+        """Verify an image with `key` and, for hybrid images, also with
+        `pq_key` (an ML-DSA key).  With both keys, both signatures must
+        verify.
+
+        With an ML-DSA key, or with both keys, the check follows the
+        bootloader: every signature whose key hash matches the key must
+        verify, and at least one must."""
+        if pq_key is not None:
+            if not is_mldsa_key(pq_key):
+                raise click.UsageError("--pq-key must be an ML-DSA key")
+            if key is None:
+                raise click.UsageError("--pq-key needs the classical key in -k")
+            ret = Image._verify_one(imgfile, key, strict=True)
+            if ret[0] != VerifyResult.OK:
+                return ret
+            pq_ret = Image._verify_one(imgfile, pq_key, strict=True)
+            if pq_ret[0] != VerifyResult.OK:
+                return pq_ret
+            return ret
+        return Image._verify_one(imgfile, key, strict=is_mldsa_key(key))
+
+    @staticmethod
+    def _verify_one(imgfile, key, strict=False):
         ext = os.path.splitext(imgfile)[1][1:].lower()
         try:
             if ext == INTEL_HEX_EXT:
@@ -941,6 +1020,11 @@ class Image:
             tlv_off += TLV_SIZE + tlv_len
 
         digest = None
+        # strict: the key hash seen last, the image hash TLV type, and
+        # whether a signature from `key` verified.
+        keyhash = None
+        hash_tlv = None
+        verified = False
         tlv_off = prot_tlv_size
         tlv_end = tlv_off + tlv_tot
         tlv_off += TLV_INFO_SIZE  # skip tlv info
@@ -952,11 +1036,32 @@ class Image:
                     return VerifyResult.KEY_MISMATCH, None, None, None
                 off = tlv_off + TLV_SIZE
                 digest = get_digest(tlv_type, hash_region)
+                hash_tlv = tlv_type
                 if digest == b[off:off + tlv_len]:
                     if key is None:
                         return VerifyResult.OK, version, digest, None
                 else:
                     return VerifyResult.INVALID_HASH, None, None, None
+            elif strict and tlv_type == TLV_VALUES['KEYHASH']:
+                off = tlv_off + TLV_SIZE
+                keyhash = b[off:off + tlv_len]
+            elif strict and key is not None and tlv_type == TLV_VALUES[key.sig_tlv()]:
+                # As the bootloader does: a signature counts only after the
+                # key hash of `key`, and then it must verify.
+                off = tlv_off + TLV_SIZE
+                tlv_sig = b[off:off + tlv_len]
+                trusted = (hash_tlv is not None and keyhash ==
+                           get_digest(hash_tlv, key.get_public_bytes()))
+                keyhash = None
+                if trusted:
+                    try:
+                        if hasattr(key, 'verify'):
+                            key.verify(tlv_sig, b[:prot_tlv_size])
+                        else:
+                            key.verify_digest(tlv_sig, digest)
+                    except InvalidSignature:
+                        return VerifyResult.INVALID_SIGNATURE, None, None, None
+                    verified = True
             elif not is_pure and key is not None and tlv_type == TLV_VALUES[key.sig_tlv()]:
                 off = tlv_off + TLV_SIZE
                 tlv_sig = b[off:off + tlv_len]
@@ -980,4 +1085,6 @@ class Image:
                     # continue to next TLV
                     pass
             tlv_off += TLV_SIZE + tlv_len
+        if verified:
+            return VerifyResult.OK, version, digest, None
         return VerifyResult.INVALID_SIGNATURE, None, None, None

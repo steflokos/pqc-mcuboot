@@ -71,6 +71,16 @@ def gen_x25519(keyfile, passwd):
     keys.X25519.generate().export_private(path=keyfile, passwd=passwd)
 
 
+def gen_mldsa(level):
+    def gen(keyfile, passwd):
+        try:
+            keys.MLDSA.generate(level).export_private(path=keyfile,
+                                                      passwd=passwd)
+        except keys.MLDSAUsageError as e:
+            raise click.UsageError(str(e)) from e
+    return gen
+
+
 valid_langs = ['c', 'rust']
 valid_hash_encodings = ['lang-c', 'raw']
 valid_encodings = ['lang-c', 'lang-rust', 'pem', 'raw']
@@ -92,6 +102,9 @@ keygens = {
     'ecdsa-p384': gen_ecdsa_p384,
     'ed25519':    gen_ed25519,
     'x25519':     gen_x25519,
+    'ml-dsa-44':  gen_mldsa(44),
+    'ml-dsa-65':  gen_mldsa(65),
+    'ml-dsa-87':  gen_mldsa(87),
 }
 valid_formats = ['openssl', 'pkcs8']
 valid_sha = [ 'auto', '256', '384', '512' ]
@@ -117,6 +130,21 @@ def load_key(keyfile):
         return key
     passwd = getpass.getpass("Enter key passphrase: ").encode('utf-8')
     return keys.load(keyfile, passwd)
+
+
+def set_mldsa_context(context, *candidates):
+    """Apply --mldsa-context to the ML-DSA key among the given keys."""
+    if context is None:
+        return
+    mldsa_keys = [k for k in candidates if image.is_mldsa_key(k)]
+    if not mldsa_keys:
+        raise click.UsageError("--mldsa-context needs an ML-DSA key "
+                               "(-k or --pq-key)")
+    for k in mldsa_keys:
+        try:
+            k.set_context(context.encode('utf-8'))
+        except keys.MLDSAUsageError as e:
+            raise click.UsageError(str(e)) from e
 
 
 def get_password():
@@ -272,16 +300,24 @@ def getpriv(key, minimal, format):
         print("Invalid passphrase")
     try:
         key.emit_private(minimal, format)
-    except (RSAUsageError, ECDSAUsageError, Ed25519UsageError, X25519UsageError) as e:
+    except (RSAUsageError, ECDSAUsageError, Ed25519UsageError, X25519UsageError,
+            keys.MLDSAUsageError) as e:
         raise click.UsageError(e) from e
 
 
 @click.argument('imgfile')
 @click.option('-k', '--key', metavar='filename')
+@click.option('--pq-key', metavar='filename',
+              help='ML-DSA key of a hybrid image; both signatures must verify')
+@click.option('--mldsa-context', metavar='text',
+              help='ML-DSA context string the image was signed with '
+              '(default: empty)')
 @click.command(help="Check that signed image can be verified by given key")
-def verify(key, imgfile):
+def verify(key, pq_key, mldsa_context, imgfile):
     key = load_key(key) if key else None
-    ret, version, digest, signature = image.Image.verify(imgfile, key)
+    pq_key = load_key(pq_key) if pq_key else None
+    set_mldsa_context(mldsa_context, key, pq_key)
+    ret, version, digest, signature = image.Image.verify(imgfile, key, pq_key)
     if ret == image.VerifyResult.OK:
         print("Image was correctly validated")
         print("Image version: {}.{}.{}+{}".format(*version))
@@ -486,6 +522,14 @@ class BasedIntParamType(click.ParamType):
               default='hash', help='In what format to add the public key to '
               'the image manifest: full key or hash of the key.')
 @click.option('-k', '--key', metavar='filename')
+@click.option('--pq-key', metavar='filename',
+              help='ML-DSA private key for a hybrid image: its signature is '
+              'added after the one made with -k. For an ML-DSA-only image, '
+              'pass the ML-DSA key with -k instead.')
+@click.option('--mldsa-context', metavar='text',
+              help='ML-DSA context string (UTF-8, at most 255 bytes, default '
+              'empty). It must match MCUBOOT_MLDSA_CONTEXT in the '
+              'bootloader.')
 @click.option('--fix-sig', metavar='filename',
               help='fixed signature for the image. It will be used instead of '
               'the signature calculated using the public key')
@@ -514,7 +558,8 @@ class BasedIntParamType(click.ParamType):
               help='Unique vendor identifier, format: (<raw_uuid>|<domain_name)>')
 @click.option('--cid', default=None, required=False,
               help='Unique image class identifier, format: (<raw_uuid>|<image_class_name>)')
-def sign(key, public_key_format, align, version, pad_sig, header_size,
+def sign(key, pq_key, mldsa_context, public_key_format, align, version,
+         pad_sig, header_size,
          pad_header, slot_size, pad, confirm, test, max_sectors, overwrite_only,
          endian, encrypt_keylen, encrypt, compression, infile, outfile,
          dependencies, load_addr, hex_addr, erased_val, save_enctlv,
@@ -542,6 +587,17 @@ def sign(key, public_key_format, align, version, pad_sig, header_size,
             "Cannot sign with a public-only PEM; signing requires the "
             "private key."
         )
+    pq_key = load_key(pq_key) if pq_key else None
+    if pq_key is not None and not image.is_mldsa_key(pq_key):
+        raise click.UsageError("--pq-key must be an ML-DSA key")
+    if pq_key is not None and not isinstance(pq_key, keys.DigestSigner):
+        raise click.UsageError(
+            "Cannot sign with a public-only PEM; --pq-key needs the private "
+            "key.")
+    if compression != 'disabled' and (image.is_mldsa_key(key) or pq_key):
+        raise click.UsageError("Compression is not supported with ML-DSA "
+                               "signatures yet")
+    set_mldsa_context(mldsa_context, key, pq_key)
     enckey = load_key(encrypt) if encrypt else None
     if enckey and key and ((isinstance(key, keys.ECDSA256P1) and
          not isinstance(enckey, keys.ECDSA256P1Public))
@@ -656,7 +712,7 @@ def sign(key, public_key_format, align, version, pad_sig, header_size,
         img.create(key, public_key_format, enckey, dependencies, boot_record,
                custom_tlvs, compression_tlvs, None, int(encrypt_keylen), clear,
                baked_signature, pub_key, vector_to_sign, user_sha=user_sha,
-               hmac_sha=hmac_sha, is_pure=is_pure)
+               hmac_sha=hmac_sha, is_pure=is_pure, pq_key=pq_key)
     img.save(outfile, hex_addr)
     if sig_out is not None:
         new_signature = img.get_signature()
