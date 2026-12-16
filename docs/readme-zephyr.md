@@ -213,6 +213,15 @@ recoverable from flash. Subsequent entries (positions past the first)
 **must** be public-only PEMs; the build is rejected at CMake time
 otherwise (via `imgtool keyinfo --require public`).
 
+### ML-DSA (post-quantum) signatures
+
+`CONFIG_BOOT_SIGNATURE_MLDSA` adds ML-DSA (FIPS 204) verification, either
+alone (with `CONFIG_BOOT_SIGNATURE_TYPE_NONE`) or as a hybrid with the
+classical type above, where both signatures are required. Its keys come from
+`CONFIG_BOOT_MLDSA_KEY_FILE`, with the same rules as above. See the Zephyr
+section of [pqc.md](pqc.md#zephyr) for the options, the stack defaults and
+how to sign the application with sysbuild.
+
 ### Custody model
 
 The feature is for separating signing custody from verification custody.

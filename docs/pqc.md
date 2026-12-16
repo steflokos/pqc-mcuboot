@@ -28,6 +28,7 @@ provides the trusted public keys.
 - [Providing the public keys](#providing-the-public-keys)
 - [Crypto backend](#crypto-backend)
 - [Signing with imgtool](#signing-with-imgtool)
+- [Zephyr](#zephyr)
 - [Testing](#testing)
 - [Limitations](#limitations)
 
@@ -399,6 +400,133 @@ These options are not supported with ML-DSA yet and are rejected: `--pure`,
 `--public-key-format full`, `--compression`, and, together with `--pq-key`,
 `--fix-sig` and `--vector-to-sign`.
 
+## Zephyr
+
+The Zephyr port (`boot/zephyr`) adds ML-DSA as its own option, next to the
+classical signature type, so the two are chosen independently.
+
+| Kconfig | Default | Meaning |
+|---|---|---|
+| `CONFIG_BOOT_SIGNATURE_TYPE_*` | RSA | The classical type. `CONFIG_BOOT_SIGNATURE_TYPE_NONE` with ML-DSA gives an ML-DSA-only build. |
+| `CONFIG_BOOT_SIGNATURE_MLDSA` | n | `MCUBOOT_SIGN_MLDSA`: verify ML-DSA signatures. With a classical type the build is hybrid. |
+| `CONFIG_BOOT_MLDSA_44`, `_65`, `_87` | 44 | `MCUBOOT_SIGN_MLDSA_LEVEL` |
+| `CONFIG_BOOT_MLDSA_KEY_FILE` | `root-mldsa-<level>.pem` | ML-DSA key PEM, or a comma-separated list; same rules as `CONFIG_BOOT_SIGNATURE_KEY_FILE`. Empty: provide `bootutil_mldsa_keys[]` yourself. |
+| `CONFIG_BOOT_MLDSA_CONTEXT` | `""` | `MCUBOOT_MLDSA_CONTEXT` |
+| `CONFIG_BOOT_MLDSA_REDUCE_RAM` | y | `MCUBOOT_MLDSA_REDUCE_RAM` |
+| `CONFIG_BOOT_MLDSA_DOUBLE_VERIFY` | n | `MCUBOOT_MLDSA_DOUBLE_VERIFY` |
+| `CONFIG_BOOT_SIGNATURE_HYBRID_ALLOW_SINGLE` | n | `MCUBOOT_SIGN_HYBRID_ALLOW_SINGLE`. Only offered with a classical type; the build prints a warning while it is on. |
+| `CONFIG_BOOT_IMG_HASH_ALG_SHA512` | SHA-256 | `MCUBOOT_SHA512`. Offered for ML-DSA-only builds (TinyCrypt SHA-512) and Ed25519. |
+
+The build fails if ML-DSA is set together with
+`CONFIG_BOOT_SIGNATURE_TYPE_PURE`, `CONFIG_BOOT_HW_KEY`,
+`CONFIG_BOOT_BUILTIN_KEY` or `CONFIG_BOOT_DECOMPRESSION`, the combinations the
+core rejects. Kconfig does not hide ML-DSA for them: that would build a
+bootloader without ML-DSA, with only a Kconfig warning.
+
+```
+# prj.conf or a board .conf of the MCUboot image: Ed25519 + ML-DSA-87 hybrid
+CONFIG_BOOT_SIGNATURE_TYPE_ED25519=y
+CONFIG_BOOT_SIGNATURE_KEY_FILE="my-ed25519.pem"
+CONFIG_BOOT_SIGNATURE_MLDSA=y
+CONFIG_BOOT_MLDSA_87=y
+CONFIG_BOOT_MLDSA_KEY_FILE="my-mldsa-87.pem"
+CONFIG_BOOT_IMG_HASH_ALG_SHA512=y
+```
+
+**Keys.** The build turns each key file into C with `imgtool getpub`:
+`autogen-mldsa-pubkey.c`, then `autogen-mldsa-pubkey-1.c`, ... for further
+keys, which must be public keys. A key of another parameter set fails to link
+with an undefined `mldsa<level>_pub_key`. The development keys
+`root-mldsa-{44,65,87}.pem` give the same "not secure" warning as the
+classical ones.
+
+**mldsa-native.** The build takes it from `ext/mldsa-native`
+(`MCUBOOT_MLDSA_NATIVE_DIR` selects another copy) and stops with instructions
+if it is missing. In a west workspace, list the submodule on the `mcuboot`
+project:
+
+```yaml
+    - name: mcuboot
+      ...
+      submodules:
+        - path: ext/mldsa-native
+```
+
+**Stack.** The verification runs on the main stack, so
+`CONFIG_MAIN_STACK_SIZE` defaults to more with ML-DSA (`prj.conf` no longer
+sets it):
+
+| | ML-DSA-44 | ML-DSA-65 | ML-DSA-87 |
+|---|---|---|---|
+| Default, reduced RAM | 16384 | 18432 | 20480 |
+| Default, `CONFIG_BOOT_MLDSA_REDUCE_RAM=n` | 36864 | 51200 | 81920 |
+| Classical only | 10240 | 10240 | 10240 |
+
+A board or application `.conf` can set another value. The build fails if it is
+below the verification chain alone ([Sizes, RAM and code](#sizes-ram-and-code))
+and warns if it is below the default.
+
+**Image trailer.** The trailer estimate that sysbuild passes to the
+application as `CONFIG_ROM_END_OFFSET` includes the ML-DSA key hash and
+signature, so the application cannot grow into the space they need.
+
+**Bootloader size.** ML-DSA adds about 5-10 KB to MCUboot. Built for the
+STM32U585 (Cortex-M33, `-Os`, Zephyr v4.5.0, default `prj.conf`):
+
+| Classical | alone | + ML-DSA-44 | + ML-DSA-65 | + ML-DSA-87 |
+|---|---|---|---|---|
+| none (ML-DSA only) | - | 37.0 KB | 37.5 KB | 38.1 KB |
+| ECDSA P-256 (TinyCrypt) | 31.8 KB | 41.8 KB | 42.2 KB | 42.9 KB |
+| Ed25519 (TinyCrypt) | 42.7 KB | 52.6 KB | 53.1 KB | 53.7 KB |
+| RSA-2048 | 37.6 KB | 47.6 KB | 48.1 KB | 48.7 KB |
+| RSA-3072 | 37.8 KB | 47.7 KB | 48.2 KB | 48.8 KB |
+
+So a 48 KB MCUboot partition (for example `nrf52840dk`) holds ML-DSA only and
+ECDSA hybrids, but not Ed25519, RSA or PSA hybrids; a 32 KB one holds none.
+
+**Signing the application with sysbuild.** Zephyr's sysbuild knows only the
+classical type, but its signing step passes
+`CONFIG_MCUBOOT_EXTRA_IMGTOOL_ARGS` of the application to `imgtool sign`. So
+no Zephyr change is needed:
+
+| Build | MCUboot image | Application image |
+|---|---|---|
+| Hybrid | `SB_CONFIG_BOOT_SIGNATURE_TYPE_<classical>` and its key, plus the ML-DSA options above | `CONFIG_MCUBOOT_EXTRA_IMGTOOL_ARGS="--pq-key <ml-dsa key>"` |
+| ML-DSA only | `SB_CONFIG_BOOT_SIGNATURE_TYPE_NONE`, plus the ML-DSA options above | `CONFIG_MCUBOOT_EXTRA_IMGTOOL_ARGS="--key <ml-dsa key>"` |
+
+Add `--mldsa-context <text>` when `CONFIG_BOOT_MLDSA_CONTEXT` is set, and
+`CONFIG_MCUBOOT_BOOTLOADER_USES_SHA512=y` (imgtool `--sha 512`) with
+`CONFIG_BOOT_IMG_HASH_ALG_SHA512`. With signature type NONE, sysbuild builds
+the application "unsigned" (`CONFIG_MCUBOOT_GENERATE_UNSIGNED_IMAGE`), which
+only means that it passes no classical key: imgtool still runs with the extra
+arguments and signs with ML-DSA. An application can set all of this from its
+own `sysbuild.cmake` with `set_config_bool(mcuboot ...)` and
+`set_config_string(${DEFAULT_IMAGE} CONFIG_MCUBOOT_EXTRA_IMGTOOL_ARGS ...)`.
+
+**Build tests.** `boot/zephyr/tests.yaml` has `sample.bootloader.mcuboot.mldsa*`
+scenarios: every level, ML-DSA only and hybrid with each classical type,
+SHA-512, context, double verification, two keys, no reduced RAM, transition
+mode, swap-using-move and overwrite-only. `mldsa44` and `mldsa65.hybrid_ecdsa`
+build for Cortex-M0+, M4, M4F, M7 and M33 boards of three vendors; the others
+for `frdm_k64f`, `nucleo_u575zi_q` and `nrf52840dk`. With Zephyr v4.5.0 and
+default stack sizes:
+
+| Board | Core | ML-DSA-44 only, flash / RAM | ECDSA + ML-DSA-65, flash / RAM | MCUboot partition |
+|---|---|---|---|---|
+| `frdm_mcxc444` | M0+ | 34.1 / 24.1 KB | 39.5 / 27.0 KB | 64 KB, 32 KB RAM |
+| `frdm_k64f` | M4 | 35.8 / 24.9 KB | 41.1 / 27.8 KB | 64 KB |
+| `nrf52840dk/nrf52840` | M4F | 34.5 / 24.2 KB | 39.8 / 27.1 KB | 48 KB |
+| `disco_l475_iot1` | M4F | 45.8 / 30.9 KB | 51.1 / 33.7 KB | 64 KB |
+| `mimxrt1060_evk/mimxrt1062/qspi` | M7 | 60.9 / 51.7 KB | 66.1 / 54.6 KB | 128 KB |
+| `nrf5340dk/nrf5340/cpuapp` | M33 | 39.6 / 24.3 KB | 44.8 / 27.1 KB | 64 KB |
+| `nucleo_u575zi_q` | M33 | 37.5 / 24.8 KB | 42.7 / 27.6 KB | 64 KB |
+| `arduino_uno_q/stm32u585xx` | M33 | 37.0 / 23.8 KB | 42.2 / 26.7 KB | 64 KB |
+
+RAM includes the main stack (16 or 18 KB). On `nrf52840dk` the Ed25519 and PSA
+hybrids and the two-key test use the 72 KB layout of
+`boards/nrf52840dk_nrf52840_big.overlay`. Boards with a 32 KB MCUboot partition,
+such as `lpcxpresso55s69`, need a larger one for any ML-DSA build.
+
 ## Testing
 
 The ML-DSA support is tested with MCUboot's own simulator and imgtool test
@@ -503,8 +631,15 @@ These are possible follow-ups:
   hash TLVs cannot multiply it: the 64 KB TLV area holds at most 27 ML-DSA
   signature TLVs. Classical keys are still looked up at every
   `IMAGE_TLV_KEYHASH`, as in classical-only builds.
-- No Zephyr, Mynewt, Espressif or other port configuration options: ports set
-  the macros above directly.
+- No Mynewt, Espressif or other port configuration options besides Zephyr's
+  ([Zephyr](#zephyr)): those ports set the macros above directly.
+- Zephyr's sysbuild has no ML-DSA option of its own: the application passes
+  the ML-DSA key to imgtool through `CONFIG_MCUBOOT_EXTRA_IMGTOOL_ARGS`, and
+  sets the MCUboot image's ML-DSA options itself. First-class sysbuild options
+  (`SB_CONFIG_BOOT_SIGNATURE_MLDSA`, its key file and context) and the boot
+  information enum (`MLDSA44/65/87`, `HYBRID`) would need a Zephyr change.
+- No encrypted images in ML-DSA-only Zephyr builds: signature type NONE does
+  not enable `CONFIG_BOOT_ENCRYPTION_SUPPORT`.
 - The TLV numbers `0x26`-`0x28` are proposed and must be confirmed upstream
   before images are shipped: renumbering them later would make existing images
   unbootable. They are defined in `boot/bootutil/include/bootutil/image.h`,
