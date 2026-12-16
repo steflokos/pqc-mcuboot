@@ -127,7 +127,18 @@ def get_arguments():
                         default=False,
                         action="store_true",
                         required=False,
-                        help='Corrupt the signature of the image')
+                        help='Corrupt the classical signature of the image')
+    parser.add_argument('-q', '--pq-signature',
+                        default=False,
+                        action="store_true",
+                        required=False,
+                        help='Corrupt the ML-DSA signature of the image')
+    parser.add_argument('-k', '--pq-keyhash',
+                        default=False,
+                        action="store_true",
+                        required=False,
+                        help='Corrupt the key hash in front of the ML-DSA '
+                             'signature, so that its key is unknown')
     return parser.parse_args()
 
 
@@ -145,10 +156,15 @@ def damage_tlv(image_offset, tlv_off, tlv, out_file_content):
 
 
 CLASSICAL_SIG_TLVS = {TLV_VALUES[k] for k in ('RSA2048', 'RSA3072', 'ECDSASIG', 'ED25519')}
+PQ_SIG_TLVS = {TLV_VALUES[k] for k in ('MLDSA44', 'MLDSA65', 'MLDSA87')}
 
 
 def is_valid_signature(tlv):
     return tlv.it_type in CLASSICAL_SIG_TLVS
+
+
+def is_pq_signature(tlv):
+    return tlv.it_type in PQ_SIG_TLVS
 
 
 def damage_image(args, in_file, out_file_content, image_offset):
@@ -193,6 +209,7 @@ def damage_image(args, in_file, out_file_content, image_offset):
     tlv_off = tlv_info_offset + len(ImageTLVInfo())
     tlv_end = tlv_info_offset + tlv_info.it_tlv_tot
     damaged = 0
+    prev_off, prev_tlv = None, None
 
     # iterate over the TLV entries
     while tlv_off < tlv_end:
@@ -206,11 +223,19 @@ def damage_image(args, in_file, out_file_content, image_offset):
 
         if (
             is_valid_signature(tlv) and args.signature
+            or is_pq_signature(tlv) and args.pq_signature
             or tlv.it_type == TLV_VALUES['SHA256'] and args.image_hash
         ):
             damage_tlv(image_offset, tlv_off, tlv, out_file_content)
             damaged += 1
+        if (
+            is_pq_signature(tlv) and args.pq_keyhash
+            and prev_tlv is not None and prev_tlv.it_type == TLV_VALUES['KEYHASH']
+        ):
+            damage_tlv(image_offset, prev_off, prev_tlv, out_file_content)
+            damaged += 1
 
+        prev_off, prev_tlv = tlv_off, tlv
         tlv_off += len(tlv)
 
     # An image left intact would boot whatever is skipped, and every test

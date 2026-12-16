@@ -56,7 +56,8 @@ cmake -S $TFM_TESTS_PATH/tests_reg/spe \
     -DMCUBOOT_LOG_LEVEL=INFO \
     -DTFM_BL2_LOG_LEVEL=LOG_LEVEL_INFO \
     -DTFM_SPM_LOG_LEVEL=LOG_LEVEL_INFO \
-    $CMAKE_FIH_LEVEL
+    $CMAKE_FIH_LEVEL \
+    ${FIH_EXTRA_CMAKE_ARGS:-}
 cmake --build $TFM_SPE_BUILD_PATH -- install
 
 cmake -S $TFM_TESTS_PATH/tests_reg \

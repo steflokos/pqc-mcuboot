@@ -42,6 +42,12 @@ function damage_image
 
     if [ "$DAMAGE_TYPE" = "SIGNATURE" ]; then
         DAMAGE_PARAM="--signature"
+    elif [ "$DAMAGE_TYPE" = "PQ_SIGNATURE" ]; then
+        DAMAGE_PARAM="--pq-signature"
+    elif [ "$DAMAGE_TYPE" = "PQ_KEYHASH" ]; then
+        DAMAGE_PARAM="--pq-keyhash"
+    elif [ "$DAMAGE_TYPE" = "ALL_SIGNATURES" ]; then
+        DAMAGE_PARAM="--signature --pq-signature"
     elif [ "$DAMAGE_TYPE" = "IMAGE_HASH" ]; then
         DAMAGE_PARAM="--image-hash"
     else
