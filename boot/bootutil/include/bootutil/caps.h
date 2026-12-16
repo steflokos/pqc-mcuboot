@@ -54,6 +54,10 @@ uint32_t bootutil_get_caps(void);
 #define BOOTUTIL_CAP_HW_ROLLBACK_PROT       (1<<18)
 #define BOOTUTIL_CAP_ECDSA_P384             (1<<19)
 #define BOOTUTIL_CAP_SWAP_USING_OFFSET      (1<<20)
+#define BOOTUTIL_CAP_MLDSA44                (1<<21)
+#define BOOTUTIL_CAP_MLDSA65                (1<<22)
+#define BOOTUTIL_CAP_MLDSA87                (1<<23)
+#define BOOTUTIL_CAP_HYBRID_ALLOW_SINGLE    (1<<24)
 
 /*
  * Query the number of images this bootloader is configured for.  This

@@ -88,6 +88,9 @@ BOOT_LOG_MODULE_DECLARE(mcuboot);
 #    define EXPECTED_SIG_TLV IMAGE_TLV_ED25519
 #    define SIG_BUF_SIZE 64
 #    define EXPECTED_SIG_LEN(x) ((x) == SIG_BUF_SIZE)
+#elif defined(MCUBOOT_SIGN_MLDSA)
+/* ML-DSA only: buf holds hashes; image_mldsa.c reads the signature. */
+#    define SIG_BUF_SIZE IMAGE_HASH_SIZE
 #else
 #    define SIG_BUF_SIZE 32 /* no signing, sha256 digest only */
 #endif
@@ -97,7 +100,30 @@ BOOT_LOG_MODULE_DECLARE(mcuboot);
 #error "Please use either MCUBOOT_HW_KEY or the MCUBOOT_BUILTIN_KEY feature."
 #endif
 
-#ifdef EXPECTED_SIG_TLV
+/*
+ * ML-DSA (FIPS 204) signatures, alone or together with one classical type
+ * (hybrid).  The verification and the hybrid acceptance rule live in
+ * image_mldsa.c; see docs/pqc.md.
+ */
+#if defined(MCUBOOT_SIGN_MLDSA)
+#include "bootutil/crypto/mldsa.h"
+
+#if defined(MCUBOOT_SIGN_PURE)
+#error "MCUBOOT_SIGN_PURE is not supported with ML-DSA signatures"
+#endif
+#if defined(MCUBOOT_HW_KEY) || defined(MCUBOOT_BUILTIN_KEY)
+#error "MCUBOOT_HW_KEY and MCUBOOT_BUILTIN_KEY do not support ML-DSA keys"
+#endif
+#if defined(MCUBOOT_DECOMPRESS_IMAGES)
+#error "MCUBOOT_DECOMPRESS_IMAGES is not supported with ML-DSA signatures"
+#endif
+#endif /* MCUBOOT_SIGN_MLDSA */
+
+#if defined(MCUBOOT_SIGN_HYBRID_ALLOW_SINGLE) && !defined(BOOTUTIL_SIGN_HYBRID)
+#error "MCUBOOT_SIGN_HYBRID_ALLOW_SINGLE requires a hybrid signature build"
+#endif
+
+#if defined(EXPECTED_SIG_TLV) || defined(MCUBOOT_SIGN_MLDSA)
 
 #if !defined(MCUBOOT_BUILTIN_KEY)
 #if !defined(MCUBOOT_HW_KEY)
@@ -113,7 +139,7 @@ BOOT_LOG_MODULE_DECLARE(mcuboot);
 #   define KEY_BUF_SIZE         (SIG_BUF_SIZE + 24)
 #endif /* !MCUBOOT_HW_KEY */
 #endif /* !MCUBOOT_BUILTIN_KEY */
-#endif /* EXPECTED_SIG_TLV */
+#endif /* EXPECTED_SIG_TLV || MCUBOOT_SIGN_MLDSA */
 
 #if defined(MCUBOOT_SIGN_PURE)
 /* Returns:
@@ -180,6 +206,11 @@ static const uint16_t allowed_unprot_tlvs[] = {
 #if defined(MCUBOOT_SIGN_PURE)
      IMAGE_TLV_SIG_PURE,
 #endif
+#if defined(MCUBOOT_SIGN_MLDSA)
+     IMAGE_TLV_MLDSA44,
+     IMAGE_TLV_MLDSA65,
+     IMAGE_TLV_MLDSA87,
+#endif
      IMAGE_TLV_ENC_RSA2048,
      IMAGE_TLV_ENC_KW,
      IMAGE_TLV_ENC_EC256,
@@ -228,6 +259,13 @@ bootutil_img_validate(struct boot_loader_state *state,
     uint8_t key_buf[KEY_BUF_SIZE];
 #endif
 #endif /* EXPECTED_SIG_TLV */
+#ifdef MCUBOOT_SIGN_MLDSA
+    FIH_DECLARE(mldsa_valid_signature, FIH_FAILURE);
+    /* The last key hash TLV, kept until an ML-DSA signature TLV uses it. */
+    uint8_t mldsa_keyhash[KEY_BUF_SIZE];
+    uint8_t mldsa_keyhash_len = 0;
+    bool mldsa_keyhash_pending = false;
+#endif
     struct image_tlv_iter it;
     uint8_t buf[SIG_BUF_SIZE];
 #if defined(EXPECTED_HASH_TLV) && !defined(MCUBOOT_SIGN_PURE)
@@ -382,7 +420,18 @@ bootutil_img_validate(struct boot_loader_state *state,
             if (rc) {
                 goto out;
             }
+#ifdef EXPECTED_SIG_TLV
             key_id = bootutil_find_key(buf, len);
+#endif
+#ifdef MCUBOOT_SIGN_MLDSA
+            /* The ML-DSA key is looked up when its signature TLV comes, not
+             * here: each lookup hashes every ML-DSA key (up to 2.6 KB each),
+             * and an image may hold many key hash TLVs.
+             */
+            memcpy(mldsa_keyhash, buf, len);
+            mldsa_keyhash_len = (uint8_t)len;
+            mldsa_keyhash_pending = true;
+#endif
 #else
             rc = LOAD_IMAGE_DATA(hdr, fap, off, key_buf, len);
             if (rc) {
@@ -435,10 +484,61 @@ bootutil_img_validate(struct boot_loader_state *state,
                      hdr->ih_hdr_size + hdr->ih_img_size + hdr->ih_protect_tlv_size,
                      buf, len, key_id);
 #endif
+#ifdef MCUBOOT_SIGN_MLDSA
+            /* Hybrid: a trusted signature that fails rejects the image. */
+            if (FIH_NOT_EQ(valid_signature, FIH_SUCCESS)) {
+                BOOT_LOG_ERR("Image has an invalid classical signature");
+                FIH_SET(fih_rc, FIH_FAILURE);
+                rc = -1;
+                goto out;
+            }
+#endif
             key_id = -1;
             break;
         }
 #endif /* EXPECTED_SIG_TLV */
+#ifdef MCUBOOT_SIGN_MLDSA
+        case BOOTUTIL_MLDSA_SIG_TLV:
+        {
+            int mldsa_key_id = -1;
+
+            BOOT_LOG_DBG("bootutil_img_validate: ML-DSA signature TLV == %d",
+                         BOOTUTIL_MLDSA_SIG_TLV);
+            /* Reject a malformed signature TLV whatever its key, before the
+             * key lookup: with the length fixed, the TLV area holds at most
+             * 27 ML-DSA signatures, and so at most 27 lookups.
+             */
+            if (len != BOOTUTIL_MLDSA_SIG_LEN) {
+                BOOT_LOG_ERR("Image has an ML-DSA signature of the wrong length");
+                FIH_SET(fih_rc, FIH_FAILURE);
+                rc = -1;
+                goto out;
+            }
+            /* The last key hash TLV selects the key, once: a later ML-DSA
+             * signature needs a key hash TLV of its own.
+             */
+            if (mldsa_keyhash_pending) {
+                mldsa_key_id = bootutil_find_mldsa_key(mldsa_keyhash,
+                                                       mldsa_keyhash_len);
+            }
+            mldsa_keyhash_pending = false;
+            /* Ignore this signature if its key is not trusted. */
+            if (mldsa_key_id < 0 || mldsa_key_id >= bootutil_mldsa_key_cnt) {
+                continue;
+            }
+            FIH_CALL(bootutil_img_verify_mldsa, mldsa_valid_signature,
+                     hdr, fap, off, len, hash, sizeof(hash),
+                     (uint8_t)mldsa_key_id);
+            /* A trusted signature that fails rejects the image. */
+            if (FIH_NOT_EQ(mldsa_valid_signature, FIH_SUCCESS)) {
+                BOOT_LOG_ERR("Image has an invalid ML-DSA signature");
+                FIH_SET(fih_rc, FIH_FAILURE);
+                rc = -1;
+                goto out;
+            }
+            break;
+        }
+#endif /* MCUBOOT_SIGN_MLDSA */
 #ifdef MCUBOOT_HW_ROLLBACK_PROT
         case IMAGE_TLV_SEC_CNT:
         {
@@ -564,7 +664,16 @@ bootutil_img_validate(struct boot_loader_state *state,
     /* This returns true on EQ, rc is err on non-0 */
     rc = FIH_NOT_EQ(valid_signature, FIH_SUCCESS);
 #endif
-#ifdef EXPECTED_SIG_TLV
+#if defined(BOOTUTIL_SIGN_HYBRID)
+    FIH_CALL(bootutil_hybrid_sig_policy, fih_rc, &valid_signature,
+             &mldsa_valid_signature);
+    if (FIH_NOT_EQ(fih_rc, FIH_SUCCESS)) {
+        rc = -1;
+        goto out;
+    }
+#elif defined(MCUBOOT_SIGN_MLDSA)
+    FIH_SET(fih_rc, mldsa_valid_signature);
+#elif defined(EXPECTED_SIG_TLV)
     FIH_SET(fih_rc, valid_signature);
 #endif
 #ifdef MCUBOOT_HW_ROLLBACK_PROT

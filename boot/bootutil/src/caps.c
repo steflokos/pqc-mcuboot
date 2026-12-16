@@ -41,6 +41,18 @@ uint32_t bootutil_get_caps(void)
 #if defined(MCUBOOT_SIGN_ED25519)
     res |= BOOTUTIL_CAP_ED25519;
 #endif
+#if defined(MCUBOOT_SIGN_MLDSA)
+#if MCUBOOT_SIGN_MLDSA_LEVEL == 44
+    res |= BOOTUTIL_CAP_MLDSA44;
+#elif MCUBOOT_SIGN_MLDSA_LEVEL == 65
+    res |= BOOTUTIL_CAP_MLDSA65;
+#elif MCUBOOT_SIGN_MLDSA_LEVEL == 87
+    res |= BOOTUTIL_CAP_MLDSA87;
+#endif
+#endif
+#if defined(MCUBOOT_SIGN_HYBRID_ALLOW_SINGLE)
+    res |= BOOTUTIL_CAP_HYBRID_ALLOW_SINGLE;
+#endif
 #if defined(MCUBOOT_OVERWRITE_ONLY)
     res |= BOOTUTIL_CAP_OVERWRITE_UPGRADE;
 #elif defined(MCUBOOT_SWAP_USING_MOVE)

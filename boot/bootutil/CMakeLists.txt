@@ -50,6 +50,19 @@ else()
   target_sources(bootutil PRIVATE src/fault_injection_hardening_delay_rng_mbedtls.c)
 endif()
 
+# ML-DSA (FIPS 204) image signatures.  Set MCUBOOT_SIGN_MLDSA when the
+# bootloader's mcuboot_config.h defines MCUBOOT_SIGN_MLDSA; the verifier is
+# mldsa-native (ext/mldsa-native), unless MCUBOOT_USE_CUSTOM_CRYPTO supplies
+# bootutil_mldsa_verify().  See docs/pqc.md.
+if(MCUBOOT_SIGN_MLDSA)
+  target_sources(bootutil PRIVATE src/image_mldsa.c)
+  if(NOT MCUBOOT_USE_CUSTOM_CRYPTO)
+    target_sources(bootutil PRIVATE src/bootutil_mldsa_native.c)
+    target_include_directories(bootutil PRIVATE
+      ${CMAKE_CURRENT_LIST_DIR}/../../ext/mldsa-native/mldsa)
+  endif()
+endif()
+
 # When the bootloader uses PSA Crypto (MCUBOOT_USE_PSA_CRYPTO), include
 # encrypted_psa.c in addition to encrypted.c, which still provides the common
 # encrypted image support, when using the PSA Crypto APIs.

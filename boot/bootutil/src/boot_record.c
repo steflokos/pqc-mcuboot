@@ -280,7 +280,17 @@ int boot_save_shared_data(const struct image_header *hdr, const struct flash_are
 #error "Unknown mcuboot operating mode"
 #endif
 
-#if defined(MCUBOOT_SIGN_RSA)
+#if defined(BOOTUTIL_SIGN_HYBRID) && defined(MCUBOOT_SIGN_HYBRID_ALLOW_SINGLE)
+    uint8_t signature_type = MCUBOOT_SIGNATURE_TYPE_HYBRID_ALLOW_SINGLE;
+#elif defined(BOOTUTIL_SIGN_HYBRID)
+    uint8_t signature_type = MCUBOOT_SIGNATURE_TYPE_HYBRID;
+#elif defined(MCUBOOT_SIGN_MLDSA) && MCUBOOT_SIGN_MLDSA_LEVEL == 44
+    uint8_t signature_type = MCUBOOT_SIGNATURE_TYPE_MLDSA44;
+#elif defined(MCUBOOT_SIGN_MLDSA) && MCUBOOT_SIGN_MLDSA_LEVEL == 65
+    uint8_t signature_type = MCUBOOT_SIGNATURE_TYPE_MLDSA65;
+#elif defined(MCUBOOT_SIGN_MLDSA) && MCUBOOT_SIGN_MLDSA_LEVEL == 87
+    uint8_t signature_type = MCUBOOT_SIGNATURE_TYPE_MLDSA87;
+#elif defined(MCUBOOT_SIGN_RSA)
     uint8_t signature_type = MCUBOOT_SIGNATURE_TYPE_RSA;
 #elif defined(MCUBOOT_SIGN_EC256)
     uint8_t signature_type = MCUBOOT_SIGNATURE_TYPE_ECDSA_P256;

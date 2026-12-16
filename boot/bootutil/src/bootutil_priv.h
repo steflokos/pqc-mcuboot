@@ -328,6 +328,43 @@ struct boot_sector_buffer {
 fih_ret bootutil_verify_sig(uint8_t *msg, uint32_t mlen, uint8_t *sig,
                             size_t slen, uint8_t key_id);
 
+#if defined(MCUBOOT_SIGN_MLDSA)
+/* A hybrid build verifies ML-DSA together with one classical type. */
+#if defined(MCUBOOT_SIGN_RSA) || defined(MCUBOOT_SIGN_EC256) || \
+    defined(MCUBOOT_SIGN_EC384) || defined(MCUBOOT_SIGN_EC) || \
+    defined(MCUBOOT_SIGN_ED25519)
+#define BOOTUTIL_SIGN_HYBRID
+#endif
+
+/* Verify an ML-DSA signature over the image hash with
+ * bootutil_mldsa_keys[key_id].  Coexists with bootutil_verify_sig() so that
+ * hybrid builds can check both signatures.
+ */
+fih_ret bootutil_verify_sig_mldsa(const uint8_t *hash, uint32_t hlen,
+                                  const uint8_t *sig, size_t slen,
+                                  uint8_t key_id);
+
+/* Read the ML-DSA signature TLV at off (len bytes) of the image in fap and
+ * verify it with bootutil_verify_sig_mldsa().
+ */
+fih_ret bootutil_img_verify_mldsa(struct image_header *hdr,
+                                  const struct flash_area *fap,
+                                  uint32_t off, uint16_t len,
+                                  const uint8_t *hash, uint32_t hlen,
+                                  uint8_t key_id);
+
+#if defined(BOOTUTIL_SIGN_HYBRID)
+/* Combine the classical and the ML-DSA results of a hybrid build into the
+ * image's signature result: FIH_SUCCESS when both verified or, with
+ * MCUBOOT_SIGN_HYBRID_ALLOW_SINGLE, when at least one did.  The results are
+ * passed by address: if a fault skips the call, the return register holds an
+ * address, whereas a value argument would be returned as is.
+ */
+fih_ret bootutil_hybrid_sig_policy(const fih_ret *classical,
+                                   const fih_ret *mldsa);
+#endif
+#endif /* MCUBOOT_SIGN_MLDSA */
+
 fih_ret boot_fih_memequal(const void *s1, const void *s2, size_t n);
 
 const struct flash_area *boot_find_status(const struct boot_loader_state *state,

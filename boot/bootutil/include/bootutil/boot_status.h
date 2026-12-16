@@ -142,7 +142,17 @@ enum mcuboot_signature_type {
     MCUBOOT_SIGNATURE_TYPE_NONE,
     MCUBOOT_SIGNATURE_TYPE_RSA,
     MCUBOOT_SIGNATURE_TYPE_ECDSA_P256,
-    MCUBOOT_SIGNATURE_TYPE_ED25519
+    MCUBOOT_SIGNATURE_TYPE_ED25519,
+    MCUBOOT_SIGNATURE_TYPE_MLDSA44,
+    MCUBOOT_SIGNATURE_TYPE_MLDSA65,
+    MCUBOOT_SIGNATURE_TYPE_MLDSA87,
+    /* Images need a classical and an ML-DSA signature. */
+    MCUBOOT_SIGNATURE_TYPE_HYBRID,
+    /* Hybrid bootloader that also boots images signed with one algorithm
+     * (MCUBOOT_SIGN_HYBRID_ALLOW_SINGLE).  It describes the bootloader's
+     * rule, not which signatures this image carried.
+     */
+    MCUBOOT_SIGNATURE_TYPE_HYBRID_ALLOW_SINGLE
 };
 
 enum mcuboot_recovery_mode {

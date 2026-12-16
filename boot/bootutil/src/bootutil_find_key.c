@@ -48,26 +48,26 @@ BOOT_LOG_MODULE_DECLARE(mcuboot);
     /* no signing, sha256 digest only */
 #endif
 
-#ifdef EXPECTED_SIG_TLV
-#if !defined(MCUBOOT_BYPASS_KEY_MATCH)
-/* Find functions are only needed when key is checked first */
-#if !defined(MCUBOOT_BUILTIN_KEY)
-#if !defined(MCUBOOT_HW_KEY)
-int bootutil_find_key(uint8_t *keyhash, uint8_t keyhash_len)
+#if !defined(MCUBOOT_BYPASS_KEY_MATCH) && \
+    ((defined(EXPECTED_SIG_TLV) && !defined(MCUBOOT_BUILTIN_KEY) && \
+      !defined(MCUBOOT_HW_KEY)) || \
+     defined(MCUBOOT_SIGN_MLDSA))
+/* Return the index of the key in keys[] whose hash matches keyhash, or -1. */
+static int
+bootutil_find_key_in(const struct bootutil_key *keys, int key_cnt,
+                     const uint8_t *keyhash, uint8_t keyhash_len)
 {
     bootutil_sha_context sha_ctx;
     int i;
     const struct bootutil_key *key;
     uint8_t hash[IMAGE_HASH_SIZE];
 
-    BOOT_LOG_DBG("bootutil_find_key");
-
     if (keyhash_len > IMAGE_HASH_SIZE) {
         return -1;
     }
 
-    for (i = 0; i < bootutil_key_cnt; i++) {
-        key = &bootutil_keys[i];
+    for (i = 0; i < key_cnt; i++) {
+        key = &keys[i];
         bootutil_sha_init(&sha_ctx);
         bootutil_sha_update(&sha_ctx, key->key, *key->len);
         bootutil_sha_finish(&sha_ctx, hash);
@@ -77,6 +77,20 @@ int bootutil_find_key(uint8_t *keyhash, uint8_t keyhash_len)
         }
     }
     return -1;
+}
+#endif
+
+#ifdef EXPECTED_SIG_TLV
+#if !defined(MCUBOOT_BYPASS_KEY_MATCH)
+/* Find functions are only needed when key is checked first */
+#if !defined(MCUBOOT_BUILTIN_KEY)
+#if !defined(MCUBOOT_HW_KEY)
+int bootutil_find_key(uint8_t *keyhash, uint8_t keyhash_len)
+{
+    BOOT_LOG_DBG("bootutil_find_key");
+
+    return bootutil_find_key_in(bootutil_keys, bootutil_key_cnt,
+                                keyhash, keyhash_len);
 }
 #else /* !MCUBOOT_HW_KEY */
 extern unsigned int pub_key_len;
@@ -142,3 +156,29 @@ int bootutil_find_key(uint8_t image_index, uint8_t *key, uint16_t key_len)
 #endif /* !MCUBOOT_HW_KEY */
 #endif /* !MCUBOOT_BYPASS_KEY_MATCH */
 #endif /* EXPECTED_SIG_TLV */
+
+#if defined(MCUBOOT_SIGN_MLDSA)
+#if !defined(MCUBOOT_BYPASS_KEY_MATCH)
+int bootutil_find_mldsa_key(uint8_t *keyhash, uint8_t keyhash_len)
+{
+    BOOT_LOG_DBG("bootutil_find_mldsa_key");
+
+    /* Match the whole hash: a shorter TLV would match by prefix. */
+    if (keyhash_len != IMAGE_HASH_SIZE) {
+        return -1;
+    }
+
+    return bootutil_find_key_in(bootutil_mldsa_keys, bootutil_mldsa_key_cnt,
+                                keyhash, keyhash_len);
+}
+#else
+int bootutil_find_mldsa_key(uint8_t *keyhash, uint8_t keyhash_len)
+{
+    (void)keyhash;
+    (void)keyhash_len;
+
+    /* There is only one ML-DSA key, so it always matches */
+    return 0;
+}
+#endif /* !MCUBOOT_BYPASS_KEY_MATCH */
+#endif /* MCUBOOT_SIGN_MLDSA */

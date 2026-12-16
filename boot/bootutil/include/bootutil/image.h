@@ -109,6 +109,9 @@ extern "C" {
 #define IMAGE_TLV_SIG_PURE          0x25    /* Indicator that attached signature has been prepared
                                              * over image rather than its digest.
                                              */
+#define IMAGE_TLV_MLDSA44           0x26    /* ML-DSA-44 of hash output */
+#define IMAGE_TLV_MLDSA65           0x27    /* ML-DSA-65 of hash output */
+#define IMAGE_TLV_MLDSA87           0x28    /* ML-DSA-87 of hash output */
 #define IMAGE_TLV_ENC_RSA2048       0x30    /* Key encrypted with RSA-OAEP-2048 */
 #define IMAGE_TLV_ENC_KW            0x31    /* Key encrypted with AES-KW 128 or 256*/
 #define IMAGE_TLV_ENC_EC256         0x32    /* Key encrypted with ECIES-EC256 */
@@ -241,6 +244,13 @@ int32_t bootutil_get_img_security_cnt(struct boot_loader_state *state, int slot,
 int bootutil_find_key(uint8_t *keyhash, uint8_t keyhash_len);
 #else
 int bootutil_find_key(uint8_t image_index, uint8_t *key, uint16_t key_len);
+#endif
+
+#if defined(MCUBOOT_SIGN_MLDSA)
+/* Look up an ML-DSA key in bootutil_mldsa_keys[] by the hash of its
+ * embedded (SubjectPublicKeyInfo) encoding.  Returns the index or -1.
+ */
+int bootutil_find_mldsa_key(uint8_t *keyhash, uint8_t keyhash_len);
 #endif
 
 int

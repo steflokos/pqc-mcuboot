@@ -64,6 +64,17 @@ int boot_retrieve_public_key_hash(uint8_t image_index,
 
 extern const int bootutil_key_cnt;
 
+#if defined(MCUBOOT_SIGN_MLDSA)
+/*
+ * ML-DSA public keys, kept apart from bootutil_keys[] so that a hybrid
+ * build can hold classical and ML-DSA keys at the same time.  Each key is
+ * the SubjectPublicKeyInfo DER encoding (RFC 9881) for the parameter set
+ * selected by MCUBOOT_SIGN_MLDSA_LEVEL, as output by `imgtool getpub`.
+ */
+extern const struct bootutil_key bootutil_mldsa_keys[];
+extern const int bootutil_mldsa_key_cnt;
+#endif /* MCUBOOT_SIGN_MLDSA */
+
 #ifdef __cplusplus
 }
 #endif
