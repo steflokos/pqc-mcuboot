@@ -31,6 +31,10 @@ pub enum Caps {
     HwRollbackProtection = (1 << 18),
     EcdsaP384            = (1 << 19),
     SwapUsingOffset      = (1 << 20),
+    MlDsa44              = (1 << 21),
+    MlDsa65              = (1 << 22),
+    MlDsa87              = (1 << 23),
+    HybridAllowSingle    = (1 << 24),
 }
 
 impl Caps {
@@ -42,6 +46,25 @@ impl Caps {
     /// Does this build have ECDSA of some type enabled for signatures.
     pub fn has_ecdsa() -> bool {
         Caps::EcdsaP256.present() || Caps::EcdsaP384.present()
+    }
+
+    /// The ML-DSA level this build verifies, if any.
+    pub fn mldsa_level() -> Option<u16> {
+        if Caps::MlDsa44.present() {
+            Some(44)
+        } else if Caps::MlDsa65.present() {
+            Some(65)
+        } else if Caps::MlDsa87.present() {
+            Some(87)
+        } else {
+            None
+        }
+    }
+
+    /// Does this build verify a classical signature algorithm.
+    pub fn has_classical_sig() -> bool {
+        Caps::RSA2048.present() || Caps::RSA3072.present() ||
+            Caps::has_ecdsa() || Caps::Ed25519.present()
     }
 
     /// Query for the number of images that have been configured into this

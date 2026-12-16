@@ -45,6 +45,8 @@ use cipher::{
 use mcuboot_sys::c;
 use typenum::{U16, U32};
 
+use crate::mldsa;
+
 #[repr(u16)]
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 #[allow(dead_code)] // TODO: For now
@@ -52,10 +54,14 @@ pub enum TlvKinds {
     KEYHASH = 0x01,
     SHA256 = 0x10,
     SHA384 = 0x11,
+    SHA512 = 0x12,
     RSA2048 = 0x20,
     ECDSASIG = 0x22,
     RSA3072 = 0x23,
     ED25519 = 0x24,
+    MLDSA44 = 0x26,
+    MLDSA65 = 0x27,
+    MLDSA87 = 0x28,
     ENCRSA2048 = 0x30,
     ENCKW = 0x31,
     ENCEC256 = 0x32,
@@ -137,6 +143,84 @@ pub enum SigningKey {
     Unknown,
 }
 
+/// Classical signature TLV kinds.
+const CLASSICAL_SIG_KINDS: [TlvKinds; 4] =
+    [TlvKinds::RSA2048, TlvKinds::RSA3072, TlvKinds::ED25519, TlvKinds::ECDSASIG];
+
+/// ML-DSA signature TLV kinds.
+const MLDSA_SIG_KINDS: [TlvKinds; 3] =
+    [TlvKinds::MLDSA44, TlvKinds::MLDSA65, TlvKinds::MLDSA87];
+
+/// Targeted damage to one signature of an image, used to test the
+/// bootloader's ML-DSA and hybrid acceptance rules.
+#[derive(Debug, Copy, Clone, Default, Eq, PartialEq)]
+pub enum SigFault {
+    /// Sign normally.
+    #[default]
+    None,
+    /// Classical signature made over different data (invalid).
+    CorruptClassical,
+    /// ML-DSA signature with a flipped bit (invalid).
+    CorruptPq,
+    /// No classical signature (and no key hash for it).
+    OmitClassical,
+    /// No ML-DSA signature (and no key hash for it).
+    OmitPq,
+    /// ML-DSA signature from a key the bootloader does not trust.
+    UnknownPqKey,
+    /// ML-DSA signature one byte short.
+    TruncatePq,
+    /// An invalid, then a valid ML-DSA signature, both from the trusted key.
+    BadThenGoodPq,
+    /// A valid, then an invalid ML-DSA signature, both from the trusted key.
+    GoodThenBadPq,
+    /// The valid ML-DSA signature, then one from an untrusted key.
+    ExtraUnknownPq,
+    /// The valid ML-DSA key hash and signature, twice.
+    DuplicatePq,
+    /// The valid ML-DSA signature with no key hash before it.
+    PqWithoutKeyhash,
+    /// The valid ML-DSA signature after a key hash cut to its first 4 bytes.
+    ShortPqKeyhash,
+    /// The ML-DSA signature before the classical one.
+    PqFirst,
+    /// ML-DSA signature made with a context string the bootloader does not
+    /// use (invalid).
+    PqWrongContext,
+    /// `KEYHASH_FLOOD` key hash TLVs of the trusted ML-DSA key in front of the
+    /// valid signature (the bootloader looks the key up once, at the
+    /// signature).
+    KeyhashFlood,
+    /// The valid ML-DSA signature after the trusted key hash and then the key
+    /// hash of an untrusted key: the last key hash selects the key.
+    LastKeyhashUnknown,
+    /// The valid ML-DSA signature, then an empty ML-DSA signature TLV after
+    /// the key hash of an untrusted key (malformed whatever the key).
+    EmptyUnknownPq,
+}
+
+/// Number of key hash TLVs written by `SigFault::KeyhashFlood`.
+const KEYHASH_FLOOD: usize = 64;
+
+impl SigFault {
+    /// Change in the size of the unprotected TLV area, in bytes, compared to
+    /// a normally signed image with a `hash_size` hash.
+    fn size_delta(self, hash_size: usize, sig_len: usize) -> isize {
+        let pair = (4 + hash_size + 4 + sig_len) as isize;
+        match self {
+            SigFault::TruncatePq => -1,
+            SigFault::BadThenGoodPq | SigFault::GoodThenBadPq |
+            SigFault::ExtraUnknownPq | SigFault::DuplicatePq => pair,
+            SigFault::PqWithoutKeyhash => -((4 + hash_size) as isize),
+            SigFault::ShortPqKeyhash => -((hash_size - 4) as isize),
+            SigFault::KeyhashFlood => ((KEYHASH_FLOOD - 1) * (4 + hash_size)) as isize,
+            SigFault::LastKeyhashUnknown => (4 + hash_size) as isize,
+            SigFault::EmptyUnknownPq => (4 + hash_size + 4) as isize,
+            _ => 0,
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct TlvGen {
     flags: u32,
@@ -151,6 +235,8 @@ pub struct TlvGen {
     ignore_ram_load_flag: bool,
     /// Which signing key to use.
     signing_key: SigningKey,
+    /// Damage to apply to one of the signatures.
+    sig_fault: SigFault,
 }
 
 #[derive(Debug)]
@@ -168,11 +254,65 @@ impl TlvGen {
         self
     }
 
+    /// Builder: add an ML-DSA signature (level 44, 65 or 87) after any
+    /// classical signature, making the image ML-DSA-only or hybrid.
+    pub fn with_mldsa(mut self, level: u16) -> Self {
+        let kind = match level {
+            44 => TlvKinds::MLDSA44,
+            65 => TlvKinds::MLDSA65,
+            87 => TlvKinds::MLDSA87,
+            _ => panic!("unsupported ML-DSA level {}", level),
+        };
+        self.kinds.push(kind);
+        self
+    }
+
+    /// Builder: damage one signature.  Omissions remove the TLV kind so
+    /// that the size estimate stays exact.
+    pub fn with_sig_fault(mut self, fault: SigFault) -> Self {
+        match fault {
+            SigFault::OmitClassical => self.kinds.retain(|k| !CLASSICAL_SIG_KINDS.contains(k)),
+            SigFault::OmitPq => self.kinds.retain(|k| !MLDSA_SIG_KINDS.contains(k)),
+            _ => (),
+        }
+        self.sig_fault = fault;
+        self
+    }
+
+    /// The ML-DSA level of this generator, if it produces an ML-DSA signature.
+    fn mldsa_level(&self) -> Option<u16> {
+        if self.kinds.contains(&TlvKinds::MLDSA44) {
+            Some(44)
+        } else if self.kinds.contains(&TlvKinds::MLDSA65) {
+            Some(65)
+        } else if self.kinds.contains(&TlvKinds::MLDSA87) {
+            Some(87)
+        } else {
+            None
+        }
+    }
+
+    /// Size in bytes of the image hash (and of key hashes).
+    fn hash_size(&self) -> usize {
+        if self.kinds.contains(&TlvKinds::SHA512) {
+            64
+        } else if self.kinds.contains(&TlvKinds::SHA384) {
+            48
+        } else {
+            32
+        }
+    }
+
     /// Construct a new tlv generator that will only contain a hash of the data.
     #[allow(dead_code)]
     pub fn new_hash_only() -> TlvGen {
+        let hash_kind = if cfg!(feature = "sha512") {
+            TlvKinds::SHA512
+        } else {
+            TlvKinds::SHA256
+        };
         TlvGen {
-            kinds: vec![TlvKinds::SHA256],
+            kinds: vec![hash_kind],
             ..Default::default()
         }
     }
@@ -342,8 +482,13 @@ impl TlvGen {
 
     #[allow(dead_code)]
     pub fn new_sec_cnt() -> TlvGen {
+        let hash_kind = if cfg!(feature = "sha512") {
+            TlvKinds::SHA512
+        } else {
+            TlvKinds::SHA256
+        };
        TlvGen {
-            kinds: vec![TlvKinds::SHA256, TlvKinds::SECCNT],
+            kinds: vec![hash_kind, TlvKinds::SECCNT],
             ..Default::default()
         }
     }
@@ -405,6 +550,8 @@ impl ManifestGen for TlvGen {
             estimate += 4 + 32;
         } else if self.kinds.contains(&TlvKinds::SHA384) {
             estimate += 4 + 48;
+        } else if self.kinds.contains(&TlvKinds::SHA512) {
+            estimate += 4 + 64;
         }
 
         // Add an estimate in for each of the signature algorithms.
@@ -432,6 +579,15 @@ impl ManifestGen for TlvGen {
                 estimate += 4 + 32;  // SHA256
                 estimate += 4 + 72;  // ECDSA256 (varies)
             }
+        }
+
+        // ML-DSA: key hash plus a fixed-size signature.
+        if let Some(level) = self.mldsa_level() {
+            estimate += 4 + self.hash_size();
+            estimate += 4 + mldsa::sig_len(level);
+            let delta = self.sig_fault.size_delta(self.hash_size(),
+                                                  mldsa::sig_len(level));
+            estimate = (estimate as isize + delta) as usize;
         }
 
         // Estimate encryption.
@@ -514,14 +670,16 @@ impl ManifestGen for TlvGen {
         // Placeholder for the size.
         result.write_u16::<LittleEndian>(0).unwrap();
 
-        if self.kinds.iter().any(|v| v == &TlvKinds::SHA256 || v == &TlvKinds::SHA384) {
+        if self.kinds.iter().any(|v| v == &TlvKinds::SHA256 || v == &TlvKinds::SHA384 ||
+                                     v == &TlvKinds::SHA512) {
             // If a signature is not requested, corrupt the hash we are
             // generating.  But, if there is a signature, output the
             // correct hash.  We want the hash test to pass so that the
             // signature verification can be validated.
             let mut corrupt_hash = self.gen_corrupted;
             for k in &[TlvKinds::RSA2048, TlvKinds::RSA3072,
-                TlvKinds::ED25519, TlvKinds::ECDSASIG]
+                TlvKinds::ED25519, TlvKinds::ECDSASIG,
+                TlvKinds::MLDSA44, TlvKinds::MLDSA65, TlvKinds::MLDSA87]
             {
                 if self.kinds.contains(k) {
                     corrupt_hash = false;
@@ -536,6 +694,11 @@ impl ManifestGen for TlvGen {
             {
                 let hash = digest::digest(&digest::SHA256, &sig_payload);
                 (hash,32,TlvKinds::SHA256)
+            }
+            else if self.kinds.contains(&TlvKinds::SHA512)
+            {
+                let hash = digest::digest(&digest::SHA512, &sig_payload);
+                (hash,64,TlvKinds::SHA512)
             }
             else {
                 let hash = digest::digest(&digest::SHA384, &sig_payload);
@@ -555,7 +718,10 @@ impl ManifestGen for TlvGen {
 
         }
 
-        if self.gen_corrupted {
+        // Where the signatures start (for SigFault::PqFirst).
+        let sig_start = result.len();
+
+        if self.gen_corrupted || self.sig_fault == SigFault::CorruptClassical {
             // Corrupt what is signed by modifying the input to the
             // signature code.
             sig_payload[0] ^= 1;
@@ -703,6 +869,117 @@ impl ManifestGen for TlvGen {
             let signature = signature.as_ref().to_vec();
             result.write_u16::<LittleEndian>(signature.len() as u16).unwrap();
             result.extend_from_slice(signature.as_ref());
+        }
+
+        if let Some(level) = self.mldsa_level() {
+            // CorruptClassical only damages the classical signature.
+            let mut pq_payload = sig_payload.clone();
+            if self.sig_fault == SigFault::CorruptClassical && !self.gen_corrupted {
+                pq_payload[0] ^= 1;
+            }
+
+            // Like the classical algorithms, ML-DSA signs the image hash.
+            let hash_alg = match self.hash_size() {
+                64 => &digest::SHA512,
+                48 => &digest::SHA384,
+                _ => &digest::SHA256,
+            };
+            let message = digest::digest(hash_alg, &pq_payload);
+
+            // There is a single trusted ML-DSA key.  An image whose signer is
+            // "unknown" gets an untrusted ML-DSA key as well, so it stays
+            // untrusted as a whole.
+            let key = if self.sig_fault == SigFault::UnknownPqKey ||
+                self.signing_key == SigningKey::Unknown {
+                mldsa::Key::unknown(level)
+            } else {
+                mldsa::Key::root(level)
+            };
+
+            let kind = match level {
+                44 => TlvKinds::MLDSA44,
+                65 => TlvKinds::MLDSA65,
+                _ => TlvKinds::MLDSA87,
+            };
+            // Append a key hash TLV of `key`, cut to `n` bytes.
+            let push_keyhash = |out: &mut Vec<u8>, key: &mldsa::Key, n: usize| {
+                let keyhash = digest::digest(hash_alg, key.public_spki());
+                out.write_u16::<LittleEndian>(TlvKinds::KEYHASH as u16).unwrap();
+                out.write_u16::<LittleEndian>(n as u16).unwrap();
+                out.extend_from_slice(&keyhash.as_ref()[..n]);
+            };
+            // Append a key hash TLV (cut to `keyhash_len` bytes; None for no
+            // key hash) and a signature TLV.
+            let push_pair = |out: &mut Vec<u8>, key: &mldsa::Key,
+                             keyhash_len: Option<usize>, signature: &[u8]| {
+                if let Some(n) = keyhash_len {
+                    push_keyhash(out, key, n);
+                }
+                out.write_u16::<LittleEndian>(kind as u16).unwrap();
+                out.write_u16::<LittleEndian>(signature.len() as u16).unwrap();
+                out.extend_from_slice(signature);
+            };
+
+            let full = Some(self.hash_size());
+            let good = key.sign(message.as_ref());
+            assert_eq!(good.len(), mldsa::sig_len(level));
+            // Flip a bit in the response vector z, past c_tilde.
+            let mut bad = good.clone();
+            bad[100] ^= 0x01;
+
+            let mut pq_tlvs: Vec<u8> = vec![];
+            match self.sig_fault {
+                SigFault::CorruptPq => push_pair(&mut pq_tlvs, &key, full, &bad),
+                SigFault::TruncatePq => {
+                    push_pair(&mut pq_tlvs, &key, full, &good[..good.len() - 1]);
+                }
+                SigFault::BadThenGoodPq => {
+                    push_pair(&mut pq_tlvs, &key, full, &bad);
+                    push_pair(&mut pq_tlvs, &key, full, &good);
+                }
+                SigFault::GoodThenBadPq => {
+                    push_pair(&mut pq_tlvs, &key, full, &good);
+                    push_pair(&mut pq_tlvs, &key, full, &bad);
+                }
+                SigFault::ExtraUnknownPq => {
+                    push_pair(&mut pq_tlvs, &key, full, &good);
+                    let other = mldsa::Key::unknown(level);
+                    let other_sig = other.sign(message.as_ref());
+                    push_pair(&mut pq_tlvs, &other, full, &other_sig);
+                }
+                SigFault::DuplicatePq => {
+                    push_pair(&mut pq_tlvs, &key, full, &good);
+                    push_pair(&mut pq_tlvs, &key, full, &good);
+                }
+                SigFault::PqWithoutKeyhash => push_pair(&mut pq_tlvs, &key, None, &good),
+                SigFault::ShortPqKeyhash => push_pair(&mut pq_tlvs, &key, Some(4), &good),
+                SigFault::PqWrongContext => {
+                    let other = key.sign_with_context(message.as_ref(),
+                                                      mldsa::OTHER_CONTEXT);
+                    push_pair(&mut pq_tlvs, &key, full, &other);
+                }
+                SigFault::KeyhashFlood => {
+                    for _ in 1..KEYHASH_FLOOD {
+                        push_keyhash(&mut pq_tlvs, &key, self.hash_size());
+                    }
+                    push_pair(&mut pq_tlvs, &key, full, &good);
+                }
+                SigFault::LastKeyhashUnknown => {
+                    push_keyhash(&mut pq_tlvs, &key, self.hash_size());
+                    push_pair(&mut pq_tlvs, &mldsa::Key::unknown(level), full, &good);
+                }
+                SigFault::EmptyUnknownPq => {
+                    push_pair(&mut pq_tlvs, &key, full, &good);
+                    push_pair(&mut pq_tlvs, &mldsa::Key::unknown(level), full, &[]);
+                }
+                _ => push_pair(&mut pq_tlvs, &key, full, &good),
+            }
+
+            if self.sig_fault == SigFault::PqFirst {
+                result.splice(sig_start..sig_start, pq_tlvs);
+            } else {
+                result.extend_from_slice(&pq_tlvs);
+            }
         }
 
         if self.kinds.contains(&TlvKinds::ENCRSA2048) {

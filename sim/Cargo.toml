@@ -16,6 +16,14 @@ mbedtls-v4 = ["mcuboot-sys/mbedtls-v4", "sig-ecdsa-psa"]
 sig-p384 = ["mcuboot-sys/sig-p384"]
 sig-ed25519 = ["mcuboot-sys/sig-ed25519"]
 sig-second-key = ["mcuboot-sys/sig-second-key"]
+sig-mldsa44 = ["mcuboot-sys/sig-mldsa44"]
+sig-mldsa65 = ["mcuboot-sys/sig-mldsa65"]
+sig-mldsa87 = ["mcuboot-sys/sig-mldsa87"]
+sig-hybrid-allow-single = ["mcuboot-sys/sig-hybrid-allow-single"]
+mldsa-context = ["mcuboot-sys/mldsa-context"]
+mldsa-double-verify = ["mcuboot-sys/mldsa-double-verify"]
+mldsa-no-reduce-ram = ["mcuboot-sys/mldsa-no-reduce-ram"]
+sha512 = ["mcuboot-sys/sha512"]
 overwrite-only = ["mcuboot-sys/overwrite-only"]
 swap-offset = ["mcuboot-sys/swap-offset"]
 swap-move = ["mcuboot-sys/swap-move"]
@@ -62,3 +70,5 @@ cipher = "0.3"
 aes = { version = "0.7.4", features = ["ctr"] }
 base64 = "0.13.0"
 typenum = "1.13.0"
+# ML-DSA signer for test images; pinned, verify side is mldsa-native.
+ml-dsa = { version = "=0.1.3", default-features = false, features = ["alloc"] }

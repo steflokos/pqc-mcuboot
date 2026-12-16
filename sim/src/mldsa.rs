@@ -1,0 +1,200 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! ML-DSA (FIPS 204) signing for simulator images.
+//!
+//! Keys are derived from fixed seeds, the same way `ci/pqc_docker/gen_test_keys.py`
+//! derives the committed `root-mldsa-*.pem` files and `csupport/mldsa_keys.h`.
+//! Signing uses RustCrypto's `ml-dsa`, a different implementation from the
+//! mldsa-native verifier in the bootloader, so a bug shared by signer and
+//! verifier cannot hide itself.
+
+use ml_dsa::{ExpandedSigningKey, MlDsa44, MlDsa65, MlDsa87, Seed};
+use ring::digest;
+
+/// SubjectPublicKeyInfo DER prefix (RFC 9881) for each level: SEQUENCE,
+/// AlgorithmIdentifier with the ML-DSA OID, BIT STRING header.
+const SPKI_PREFIX_44: [u8; 22] = [
+    0x30, 0x82, 0x05, 0x32, 0x30, 0x0b, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03,
+    0x11, 0x03, 0x82, 0x05, 0x21, 0x00,
+];
+const SPKI_PREFIX_65: [u8; 22] = [
+    0x30, 0x82, 0x07, 0xb2, 0x30, 0x0b, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03,
+    0x12, 0x03, 0x82, 0x07, 0xa1, 0x00,
+];
+const SPKI_PREFIX_87: [u8; 22] = [
+    0x30, 0x82, 0x0a, 0x32, 0x30, 0x0b, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03,
+    0x13, 0x03, 0x82, 0x0a, 0x21, 0x00,
+];
+
+/// The context string the simulated bootloader is built with
+/// (`MCUBOOT_MLDSA_CONTEXT`, set in `mcuboot-sys/build.rs`).
+pub const CONTEXT: &[u8] = if cfg!(feature = "mldsa-context") {
+    b"MCUboot-sim"
+} else {
+    b""
+};
+
+/// A context string the bootloader does not use, for negative tests.
+pub const OTHER_CONTEXT: &[u8] = if cfg!(feature = "mldsa-context") {
+    b""
+} else {
+    b"MCUboot-sim"
+};
+
+/// Length of an encoded signature.
+pub fn sig_len(level: u16) -> usize {
+    match level {
+        44 => 2420,
+        65 => 3309,
+        87 => 4627,
+        _ => panic!("unsupported ML-DSA level {}", level),
+    }
+}
+
+/// A deterministic ML-DSA test key.
+pub struct Key {
+    level: u16,
+    seed: [u8; 32],
+    spki: Vec<u8>,
+}
+
+impl Key {
+    /// The key the simulated bootloader trusts (`bootutil_mldsa_keys[0]`).
+    pub fn root(level: u16) -> Key {
+        Key::from_role(level, "root")
+    }
+
+    /// A well-formed key the bootloader does not know.
+    pub fn unknown(level: u16) -> Key {
+        Key::from_role(level, "unknown")
+    }
+
+    fn from_role(level: u16, role: &str) -> Key {
+        let label = format!("mcuboot-test-mldsa-{}-{}", level, role);
+        let mut seed = [0u8; 32];
+        seed.copy_from_slice(digest::digest(&digest::SHA256, label.as_bytes()).as_ref());
+        let seed_arr = Seed::from(seed);
+
+        let (prefix, raw) = match level {
+            44 => (
+                &SPKI_PREFIX_44,
+                ExpandedSigningKey::<MlDsa44>::from_seed(&seed_arr)
+                    .verifying_key()
+                    .encode()
+                    .to_vec(),
+            ),
+            65 => (
+                &SPKI_PREFIX_65,
+                ExpandedSigningKey::<MlDsa65>::from_seed(&seed_arr)
+                    .verifying_key()
+                    .encode()
+                    .to_vec(),
+            ),
+            87 => (
+                &SPKI_PREFIX_87,
+                ExpandedSigningKey::<MlDsa87>::from_seed(&seed_arr)
+                    .verifying_key()
+                    .encode()
+                    .to_vec(),
+            ),
+            _ => panic!("unsupported ML-DSA level {}", level),
+        };
+        let mut spki = prefix.to_vec();
+        spki.extend_from_slice(&raw);
+
+        Key { level, seed, spki }
+    }
+
+    /// The public key as SubjectPublicKeyInfo DER, the form embedded in the
+    /// bootloader and hashed into `IMAGE_TLV_KEYHASH`.
+    pub fn public_spki(&self) -> &[u8] {
+        &self.spki
+    }
+
+    /// Pure ML-DSA, deterministic, with the bootloader's context string.
+    pub fn sign(&self, msg: &[u8]) -> Vec<u8> {
+        self.sign_with_context(msg, CONTEXT)
+    }
+
+    /// Pure ML-DSA, deterministic, with the given context string.
+    pub fn sign_with_context(&self, msg: &[u8], ctx: &[u8]) -> Vec<u8> {
+        let seed = Seed::from(self.seed);
+        match self.level {
+            44 => ExpandedSigningKey::<MlDsa44>::from_seed(&seed)
+                .sign_deterministic(msg, ctx)
+                .expect("ML-DSA-44 signing")
+                .encode()
+                .to_vec(),
+            65 => ExpandedSigningKey::<MlDsa65>::from_seed(&seed)
+                .sign_deterministic(msg, ctx)
+                .expect("ML-DSA-65 signing")
+                .encode()
+                .to_vec(),
+            87 => ExpandedSigningKey::<MlDsa87>::from_seed(&seed)
+                .sign_deterministic(msg, ctx)
+                .expect("ML-DSA-87 signing")
+                .encode()
+                .to_vec(),
+            _ => unreachable!(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ml_dsa::{EncodedSignature, EncodedVerifyingKey, Signature, VerifyingKey};
+
+    /// The derived public keys must be the ones the simulated bootloader
+    /// embeds (generated by gen_test_keys.py from the same seeds).
+    #[test]
+    fn root_keys_match_bootloader_table() {
+        let header = include_str!("../mcuboot-sys/csupport/mldsa_keys.h");
+        for level in [44u16, 65, 87] {
+            let marker = format!("MCUBOOT_SIGN_MLDSA_LEVEL == {}", level);
+            let start = header.find(&marker).expect("level branch");
+            let body = &header[start..];
+            let array = &body[body.find('{').unwrap() + 1..body.find('}').unwrap()];
+            let bytes: Vec<u8> = array
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| u8::from_str_radix(s.trim_start_matches("0x"), 16).unwrap())
+                .collect();
+            assert_eq!(
+                Key::root(level).public_spki(),
+                &bytes[..],
+                "level {}",
+                level
+            );
+        }
+    }
+
+    /// Signatures verify with the signer's own library, have the FIPS 204
+    /// length, and the unknown key differs from the root key.
+    #[test]
+    fn sign_verify_roundtrip() {
+        use ml_dsa::signature::Verifier;
+        let msg = digest::digest(&digest::SHA256, b"mcuboot");
+        let key = Key::root(65);
+        // `Verifier::verify` uses the empty context.
+        let sig = key.sign_with_context(msg.as_ref(), b"");
+        assert_eq!(sig.len(), sig_len(65));
+
+        let pk = EncodedVerifyingKey::<MlDsa65>::try_from(&key.public_spki()[22..]).unwrap();
+        let vk = VerifyingKey::<MlDsa65>::decode(&pk);
+        let enc = EncodedSignature::<MlDsa65>::try_from(&sig[..]).unwrap();
+        let s = Signature::<MlDsa65>::decode(&enc).unwrap();
+        assert!(vk.verify(msg.as_ref(), &s).is_ok());
+
+        assert_ne!(Key::unknown(65).public_spki(), key.public_spki());
+
+        // MLDSA_XCHECK_DIR=<dir> writes pk/msg/sig for checking with other
+        // implementations.
+        if let Ok(dir) = std::env::var("MLDSA_XCHECK_DIR") {
+            std::fs::write(format!("{}/rs-pk.der", dir), key.public_spki()).unwrap();
+            std::fs::write(format!("{}/rs-msg.bin", dir), msg.as_ref()).unwrap();
+            std::fs::write(format!("{}/rs-sig.bin", dir), &sig).unwrap();
+        }
+    }
+}

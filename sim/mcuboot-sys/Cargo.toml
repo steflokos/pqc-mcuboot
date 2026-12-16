@@ -39,6 +39,30 @@ sig-ed25519 = []
 # `sig-ed25519` — support for other signature types can be added as needed.
 sig-second-key = []
 
+# Verify ML-DSA (FIPS 204) signatures, one parameter set per build.  Alone,
+# images carry an ML-DSA signature only; combined with one classical sig-*
+# feature the build is hybrid and needs both signatures.
+sig-mldsa44 = []
+sig-mldsa65 = []
+sig-mldsa87 = []
+
+# Hybrid transition mode: also accept images with only one of the classical
+# and ML-DSA signatures.  The bootloader warns at build time and run time.
+sig-hybrid-allow-single = []
+
+# Build and sign with the ML-DSA context string "MCUboot-sim".
+mldsa-context = []
+
+# Verify each ML-DSA signature twice (MCUBOOT_MLDSA_DOUBLE_VERIFY).
+mldsa-double-verify = []
+
+# Verify with mldsa-native's faster, larger-stack code instead of the
+# reduced-RAM default (MCUBOOT_MLDSA_REDUCE_RAM=0).
+mldsa-no-reduce-ram = []
+
+# Use SHA-512 for the image hash (ML-DSA-only builds).
+sha512 = []
+
 # Overwrite only upgrade
 overwrite-only = []
 

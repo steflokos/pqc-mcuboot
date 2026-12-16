@@ -184,6 +184,20 @@ const struct bootutil_key bootutil_keys[] = {
 const int bootutil_key_cnt = sizeof(bootutil_keys) / sizeof(bootutil_keys[0]);
 #endif
 
+#if defined(MCUBOOT_SIGN_MLDSA)
+/* ML-DSA test key for MCUBOOT_SIGN_MLDSA_LEVEL (root-mldsa-<level>.pem). */
+#include "mldsa_keys.h"
+
+const struct bootutil_key bootutil_mldsa_keys[] = {
+    {
+        .key = mldsa_root_pub_der,
+        .len = &mldsa_root_pub_der_len,
+    },
+};
+const int bootutil_mldsa_key_cnt =
+    sizeof(bootutil_mldsa_keys) / sizeof(bootutil_mldsa_keys[0]);
+#endif
+
 #if defined(MCUBOOT_ENCRYPT_RSA)
 unsigned char enc_key[] = {
   0x30, 0x82, 0x04, 0xa4, 0x02, 0x01, 0x00, 0x02, 0x82, 0x01, 0x01, 0x00,

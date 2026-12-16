@@ -48,6 +48,14 @@ fn main() {
     let mbedtls_v4 = env::var("CARGO_FEATURE_MBEDTLS_V4").is_ok();
     let logical_sectors_4k = env::var("CARGO_FEATURE_LOGICAL_SECTORS_4K").is_ok();
     let logical_sectors_128k = env::var("CARGO_FEATURE_LOGICAL_SECTORS_128K").is_ok();
+    let sig_mldsa44 = env::var("CARGO_FEATURE_SIG_MLDSA44").is_ok();
+    let sig_mldsa65 = env::var("CARGO_FEATURE_SIG_MLDSA65").is_ok();
+    let sig_mldsa87 = env::var("CARGO_FEATURE_SIG_MLDSA87").is_ok();
+    let sig_hybrid_allow_single = env::var("CARGO_FEATURE_SIG_HYBRID_ALLOW_SINGLE").is_ok();
+    let sha512 = env::var("CARGO_FEATURE_SHA512").is_ok();
+    let mldsa_context = env::var("CARGO_FEATURE_MLDSA_CONTEXT").is_ok();
+    let mldsa_double_verify = env::var("CARGO_FEATURE_MLDSA_DOUBLE_VERIFY").is_ok();
+    let mldsa_no_reduce_ram = env::var("CARGO_FEATURE_MLDSA_NO_REDUCE_RAM").is_ok();
 
     let mut conf = CachedBuild::new();
     conf.conf.define("__BOOTSIM__", None);
@@ -125,6 +133,39 @@ fn main() {
     if vec![sig_rsa, sig_rsa3072, sig_ecdsa, sig_ed25519].iter()
         .fold(0, |sum, &v| sum + v as i32) > 1 {
         panic!("mcuboot does not support more than one sig type at the same time");
+    }
+
+    // ML-DSA is a separate axis: alone it gives ML-DSA-only images, combined
+    // with one classical sig-* feature it gives hybrid (classical + ML-DSA).
+    let mldsa_level = match (sig_mldsa44, sig_mldsa65, sig_mldsa87) {
+        (false, false, false) => None,
+        (true, false, false) => Some("44"),
+        (false, true, false) => Some("65"),
+        (false, false, true) => Some("87"),
+        _ => panic!("only one of sig-mldsa44, sig-mldsa65 and sig-mldsa87 may be enabled"),
+    };
+    let classical_sig = sig_rsa || sig_rsa3072 || sig_ecdsa || sig_ecdsa_mbedtls ||
+        sig_ecdsa_psa || sig_ed25519;
+    let any_enc = enc_rsa || enc_aes256_rsa || enc_kw || enc_aes256_kw || enc_ec256 ||
+        enc_ec256_mbedtls || enc_aes256_ec256 || enc_x25519 || enc_aes256_x25519 ||
+        custom_enc_crypto;
+    if sig_hybrid_allow_single && !(mldsa_level.is_some() && classical_sig) {
+        panic!("sig-hybrid-allow-single needs a hybrid build: one sig-mldsa* feature plus a classical sig-* feature");
+    }
+    if mldsa_level.is_some() && (custom_crypto || mbedtls_v4) {
+        panic!("sig-mldsa* is not supported together with custom-crypto or mbedtls-v4 in the simulator");
+    }
+    if sha512 && !(mldsa_level.is_some() && !classical_sig && !any_enc) {
+        panic!("sha512 is only supported for ML-DSA-only builds without encryption in the simulator");
+    }
+    if mldsa_context && mldsa_level.is_none() {
+        panic!("mldsa-context needs one sig-mldsa* feature");
+    }
+    if mldsa_double_verify && mldsa_level.is_none() {
+        panic!("mldsa-double-verify needs one sig-mldsa* feature");
+    }
+    if mldsa_no_reduce_ram && mldsa_level.is_none() {
+        panic!("mldsa-no-reduce-ram needs one sig-mldsa* feature");
     }
 
     // custom-crypto selects MCUBOOT_USE_CUSTOM_CRYPTO and therefore
@@ -595,6 +636,39 @@ fn main() {
         conf.conf.define("MBEDTLS_CONFIG_FILE", Some("<config-ec-psa.h>"));
     }
 
+    if let Some(level) = mldsa_level {
+        conf.conf.define("MCUBOOT_SIGN_MLDSA", None);
+        conf.conf.define("MCUBOOT_SIGN_MLDSA_LEVEL", Some(level));
+        conf.conf.include("../../ext/mldsa-native/mldsa");
+        conf.file("csupport/keys.c");
+        conf.file("../../boot/bootutil/src/image_mldsa.c");
+        conf.file("../../boot/bootutil/src/bootutil_mldsa_native.c");
+        if mldsa_context {
+            // Must match mldsa::CONTEXT in sim/src/mldsa.rs.
+            conf.conf.define("MCUBOOT_MLDSA_CONTEXT", Some("\"MCUboot-sim\""));
+        }
+        if mldsa_double_verify {
+            conf.conf.define("MCUBOOT_MLDSA_DOUBLE_VERIFY", None);
+        }
+        if mldsa_no_reduce_ram {
+            conf.conf.define("MCUBOOT_MLDSA_REDUCE_RAM", Some("0"));
+        }
+        if sig_hybrid_allow_single {
+            conf.conf.define("MCUBOOT_SIGN_HYBRID_ALLOW_SINGLE", None);
+            // The bootloader deliberately emits a #warning in transition
+            // mode.  Keep it visible but not fatal; -Werror stays on for
+            // everything else.
+            conf.conf.flag_if_supported("-Wno-error=cpp");
+            conf.conf.flag_if_supported("-Wno-error=#warnings");
+        }
+    }
+
+    if sha512 {
+        // ML-DSA-only builds hash with Mbed TLS (see the hash-only branch).
+        conf.conf.define("MCUBOOT_SHA512", None);
+        conf.file("../../ext/mbedtls-3.6.0/library/sha512.c");
+    }
+
     conf.file("../../boot/bootutil/src/image_validate.c");
     conf.file("../../boot/bootutil/src/bootutil_find_key.c");
     conf.file("../../boot/bootutil/src/bootutil_img_hash.c");
@@ -640,6 +714,9 @@ fn main() {
     walk_dir("../../ext/tinycrypt/lib/source").unwrap();
     walk_dir("../../ext/mbedtls-asn1").unwrap();
     walk_dir("csupport").unwrap();
+    if mldsa_level.is_some() {
+        walk_dir("../../ext/mldsa-native/mldsa").unwrap();
+    }
     walk_dir("../../ext/mbedtls-3.6.0/include").unwrap();
     walk_dir("../../ext/mbedtls-3.6.0/library").unwrap();
     if mbedtls_v4 {

@@ -154,13 +154,58 @@ mod multi_key {
 
     // Regression guard: a single-key build must reject images signed with
     // the secondary key (since it doesn't embed it). Only valid when
-    // sig-second-key is OFF.
-    #[cfg(not(feature = "sig-second-key"))]
+    // sig-second-key is OFF.  A hybrid transition build accepts such an
+    // image on its ML-DSA signature alone, which `mldsa_policy` covers.
+    #[cfg(all(not(feature = "sig-second-key"), not(feature = "sig-hybrid-allow-single")))]
     test_shell!(single_key_build_rejects_secondary_key_image, r, {
         let image = r.make_secondary_slot_image_with_key(SigningKey::Secondary);
         dump_image(&image, "single_key_build_rejects_secondary_key_image");
         assert!(!image.run_signfail_upgrade());
     });
+}
+
+#[cfg(any(feature = "sig-mldsa44", feature = "sig-mldsa65", feature = "sig-mldsa87"))]
+mod mldsa_policy {
+    //! ML-DSA and hybrid acceptance rules.
+    //!
+    //! Each test damages one signature of an upgrade image.  Whether the
+    //! bootloader must accept it depends on the build (ML-DSA only, strict
+    //! hybrid, or hybrid with `sig-hybrid-allow-single`); see
+    //! `Images::sig_fault_accepted` for the table.  A rejected upgrade must
+    //! leave the primary slot intact; with RAM load and direct XIP, the
+    //! primary slot must boot instead.
+
+    use super::*;
+    use bootsim::tlv::SigFault;
+
+    macro_rules! fault_test {
+        ($name:ident, $fault:expr) => {
+            test_shell!($name, r, {
+                let image = r.make_secondary_slot_image_with_fault($fault);
+                dump_image(&image, stringify!($name));
+                assert!(!image.run_sig_fault_upgrade($fault));
+            });
+        };
+    }
+
+    fault_test!(mldsa_valid_upgrade, SigFault::None);
+    fault_test!(mldsa_corrupt_pq_sig, SigFault::CorruptPq);
+    fault_test!(mldsa_truncated_pq_sig, SigFault::TruncatePq);
+    fault_test!(mldsa_unknown_pq_key, SigFault::UnknownPqKey);
+    fault_test!(mldsa_missing_pq_sig, SigFault::OmitPq);
+    fault_test!(hybrid_corrupt_classical_sig, SigFault::CorruptClassical);
+    fault_test!(hybrid_missing_classical_sig, SigFault::OmitClassical);
+    fault_test!(mldsa_bad_then_good_pq_sig, SigFault::BadThenGoodPq);
+    fault_test!(mldsa_good_then_bad_pq_sig, SigFault::GoodThenBadPq);
+    fault_test!(mldsa_extra_unknown_pq_sig, SigFault::ExtraUnknownPq);
+    fault_test!(mldsa_duplicate_pq_sig, SigFault::DuplicatePq);
+    fault_test!(mldsa_pq_sig_without_keyhash, SigFault::PqWithoutKeyhash);
+    fault_test!(mldsa_short_pq_keyhash, SigFault::ShortPqKeyhash);
+    fault_test!(hybrid_pq_sig_first, SigFault::PqFirst);
+    fault_test!(mldsa_wrong_context_pq_sig, SigFault::PqWrongContext);
+    fault_test!(mldsa_keyhash_flood, SigFault::KeyhashFlood);
+    fault_test!(mldsa_last_keyhash_unknown, SigFault::LastKeyhashUnknown);
+    fault_test!(mldsa_empty_unknown_pq_sig, SigFault::EmptyUnknownPq);
 }
 
 #[cfg(feature = "multiimage")]

@@ -50,7 +50,7 @@ use crate::depends::{
     PairDep,
     UpgradeInfo,
 };
-use crate::tlv::{ManifestGen, SigningKey, TlvGen, TlvFlags};
+use crate::tlv::{ManifestGen, SigFault, SigningKey, TlvGen, TlvFlags};
 use crate::utils::align_up;
 use typenum::{U32, U16};
 
@@ -423,6 +423,44 @@ impl ImagesBuilder {
     /// `run_signfail_upgrade` to assert that a build unaware of the secondary
     /// key correctly refuses to upgrade to it.
     pub fn make_secondary_slot_image_with_key(self, secondary_key: SigningKey) -> Images {
+        self.make_secondary_slot_image_signed(secondary_key, SigFault::None)
+    }
+
+    /// Install a valid image in slot 0 and, in slot 1, an upgrade with one
+    /// signature damaged as `fault` says.  Paired with
+    /// `run_sig_fault_upgrade`.
+    pub fn make_secondary_slot_image_with_fault(self, fault: SigFault) -> Images {
+        self.make_secondary_slot_image_signed(SigningKey::Primary, fault)
+    }
+
+    /// Install a simulator-signed image in slot 0 and `upgrade`, a complete
+    /// signed image made outside the simulator (e.g. by imgtool), byte for
+    /// byte in slot 1.  Paired with `run_external_upgrade`.  Meant for
+    /// single-image, unencrypted configurations.
+    pub fn make_external_upgrade_image(self, upgrade: &[u8]) -> Images {
+        let mut flash = self.flash;
+        let ram = self.ram.clone();
+        let images = self.slots.into_iter().enumerate().map(|(image_num, slots)| {
+            let dep = BoringDep::new(image_num, &NO_DEPS);
+            let primaries = install_image(&mut flash, &self.areadesc, &slots, 0,
+                maximal(32_784), &ram, &dep, ImageManipulation::None, Some(0));
+            let upgrades = install_raw_image(&mut flash, &slots, 1, upgrade);
+            OneImage {
+                slots,
+                primaries,
+                upgrades,
+            }}).collect();
+        Images {
+            flash,
+            areadesc: self.areadesc,
+            images,
+            total_count: None,
+            ram: self.ram,
+        }
+    }
+
+    fn make_secondary_slot_image_signed(self, secondary_key: SigningKey,
+                                        fault: SigFault) -> Images {
         let mut flash = self.flash;
         let ram = self.ram.clone();
         let images = self.slots.into_iter().enumerate().map(|(image_num, slots)| {
@@ -439,7 +477,7 @@ impl ImagesBuilder {
                 Some(0),
                 SigningKey::Primary,
             );
-            let upgrades = install_image_with_key(
+            let upgrades = install_image_signed(
                 &mut flash,
                 &self.areadesc,
                 &slots,
@@ -450,6 +488,7 @@ impl ImagesBuilder {
                 ImageManipulation::None,
                 Some(1),
                 secondary_key,
+                fault,
             );
             OneImage {
                 slots,
@@ -1331,6 +1370,153 @@ impl Images {
 
         if fails > 0 {
             error!("Expected an upgrade failure when image has bad signature");
+        }
+
+        fails > 0
+    }
+
+    /// Whether the bootloader must accept an upgrade signed with `fault`.
+    ///
+    /// Every signature made with a trusted key must verify.  A signature
+    /// made with an unknown key counts as absent.  Then ML-DSA-only builds
+    /// need the ML-DSA signature, strict hybrid builds need both, and
+    /// transition builds (`sig-hybrid-allow-single`) need at least one.
+    pub fn sig_fault_accepted(fault: SigFault) -> bool {
+        let hybrid = Caps::mldsa_level().is_some() && Caps::has_classical_sig();
+        let allow_single = Caps::HybridAllowSingle.present();
+        match fault {
+            // Extra or reordered signatures do not matter as long as every
+            // signature from a trusted key verifies.
+            SigFault::None | SigFault::ExtraUnknownPq | SigFault::DuplicatePq |
+            SigFault::PqFirst | SigFault::KeyhashFlood => true,
+            // A trusted signature that fails rejects the image, wherever
+            // it is.
+            SigFault::CorruptPq | SigFault::TruncatePq |
+            SigFault::BadThenGoodPq | SigFault::GoodThenBadPq |
+            SigFault::PqWrongContext => false,
+            // An ML-DSA signature TLV of the wrong length is malformed and
+            // rejects the image, whatever its key.
+            SigFault::EmptyUnknownPq => false,
+            // ML-DSA-only images have no classical signature to damage or drop.
+            SigFault::CorruptClassical => !hybrid,
+            SigFault::OmitClassical => !hybrid || allow_single,
+            // No trusted ML-DSA signature: without an exact key hash the
+            // signature is not matched to the trusted key.
+            SigFault::OmitPq | SigFault::UnknownPqKey |
+            SigFault::PqWithoutKeyhash | SigFault::ShortPqKeyhash |
+            SigFault::LastKeyhashUnknown => hybrid && allow_single,
+        }
+    }
+
+    /// Try an upgrade made by `make_secondary_slot_image_with_fault(fault)`
+    /// and check that the bootloader accepts or rejects it as
+    /// `sig_fault_accepted` says.  Returns true on failure.
+    pub fn run_sig_fault_upgrade(&self, fault: SigFault) -> bool {
+        let accept = Images::sig_fault_accepted(fault);
+        info!("Expect upgrade signed with {:?} to be {}", fault,
+              if accept { "accepted" } else { "rejected" });
+        if !Caps::modifies_flash() {
+            self.run_slot_choice(accept)
+        } else if accept {
+            self.run_upgrade_accepted()
+        } else {
+            self.run_signfail_upgrade()
+        }
+    }
+
+    /// Try the upgrade made by `make_external_upgrade_image` and check that
+    /// the bootloader accepts it (`expect_accept`) or rejects it with the
+    /// primary slot intact (direct XIP: boots the primary slot instead).
+    /// Returns true on failure.
+    pub fn run_external_upgrade(&self, expect_accept: bool) -> bool {
+        if !Caps::modifies_flash() {
+            // RAM load also needs the image's RAM load address, which imgtool
+            // only writes with --load-addr.
+            assert!(!Caps::RamLoad.present(), "no external upgrades with RAM load");
+            self.run_slot_choice(expect_accept)
+        } else if expect_accept {
+            self.run_upgrade_accepted()
+        } else {
+            self.run_signfail_upgrade()
+        }
+    }
+
+    /// RAM load and direct XIP install nothing: they boot the newest slot
+    /// whose image is valid.  Check that the bootloader boots the upgrade
+    /// (slot 1) if it must accept it, and the primary slot otherwise; with RAM
+    /// load, also that the booted image is the one in RAM.  Returns true on
+    /// failure.
+    fn run_slot_choice(&self, expect_accept: bool) -> bool {
+        let slot = if expect_accept { 1 } else { 0 };
+        let mut flash = self.flash.clone();
+        let ram = RamBlock::new(self.ram.total - RAM_LOAD_ADDR, RAM_LOAD_ADDR);
+
+        let result = if Caps::RamLoad.present() {
+            ram.invoke(|| c::boot_go(&mut flash, &self.areadesc, None, None, true))
+        } else {
+            c::boot_go(&mut flash, &self.areadesc, None, None, true)
+        };
+        let resp = match result.resp() {
+            Some(resp) => resp,
+            None => {
+                error!("Boot failed; expected slot {} to boot", slot);
+                return true;
+            }
+        };
+
+        let expected = &self.images[0].slots[slot];
+        if resp.image_off as usize != expected.base_off ||
+            resp.flash_dev_id != expected.dev_id {
+            error!("Booted the image at {:#x} (device {}); expected slot {} at {:#x}",
+                   resp.image_off, resp.flash_dev_id, slot, expected.base_off);
+            return true;
+        }
+
+        if Caps::RamLoad.present() {
+            for image in &self.images {
+                let place = self.ram.lookup(&image.slots[slot]);
+                let loaded = ram.borrow_part(place.offset as usize - RAM_LOAD_ADDR as usize,
+                                             place.size as usize);
+                let source = if expect_accept { &image.upgrades } else { &image.primaries };
+                let size = source.size();
+                if size > loaded.len() || loaded[..size] != source.plain[..size] {
+                    error!("The slot {} image is not the one in RAM", slot);
+                    return true;
+                }
+            }
+        }
+
+        false
+    }
+
+    /// Run one boot with a pending upgrade and check that the upgrade was
+    /// installed.  Returns true on failure.
+    fn run_upgrade_accepted(&self) -> bool {
+        let mut flash = self.flash.clone();
+        let mut fails = 0;
+
+        // Only perform this test if an upgrade is expected to happen.
+        if !Caps::modifies_flash() {
+            info!("Skipping accepted-upgrade check");
+            return false;
+        }
+
+        self.mark_upgrades(&mut flash, 0);
+        self.mark_permanent_upgrades(&mut flash, 0);
+        self.mark_upgrades(&mut flash, 1);
+
+        if !c::boot_go(&mut flash, &self.areadesc, None, None, false).success() {
+            warn!("Failed first boot");
+            fails += 1;
+        }
+
+        if !self.verify_images(&flash, 0, 1) {
+            warn!("Upgrade image was not installed in the primary slot");
+            fails += 1;
+        }
+
+        if fails > 0 {
+            error!("Expected the upgrade to be accepted");
         }
 
         fails > 0
@@ -2222,12 +2408,60 @@ fn install_image_with_key(
     security_counter: Option<u32>,
     signing_key: SigningKey,
 ) -> ImageData {
+    install_image_signed(flash, areadesc, slots, slot_ind, len, ram, deps,
+                         img_manipulation, security_counter, signing_key, SigFault::None)
+}
+
+/// Write `bytes`, a complete image made elsewhere, into a slot as is.
+fn install_raw_image(flash: &mut SimMultiFlash, slots: &[SlotInfo], slot_ind: usize,
+                     bytes: &[u8]) -> ImageData {
+    let slot = &slots[slot_ind];
+    let mut offset = slot.base_off;
+    let dev = flash.get_mut(&slot.dev_id).unwrap();
+
+    if Caps::SwapUsingOffset.present() && slot_ind == 1 {
+        offset += boot_sector_size(dev);
+    }
+
+    let mut buf = bytes.to_vec();
+    let align = dev.align();
+    while buf.len() % align != 0 {
+        buf.push(dev.erased_val());
+    }
+    dev.write(offset, &buf).unwrap();
+
+    let mut copy = vec![0u8; buf.len()];
+    dev.read(offset, &mut copy).unwrap();
+
+    ImageData {
+        size: bytes.len(),
+        plain: copy,
+        cipher: None,
+    }
+}
+
+/// Like `install_image_with_key`, but damages one signature as `sig_fault`
+/// says (ML-DSA and hybrid tests).
+#[allow(clippy::too_many_arguments)]
+fn install_image_signed(
+    flash: &mut SimMultiFlash,
+    areadesc: &AreaDesc,
+    slots: &[SlotInfo],
+    slot_ind: usize,
+    len: ImageSize,
+    ram: &RamData,
+    deps: &dyn Depender,
+    img_manipulation: ImageManipulation,
+    security_counter: Option<u32>,
+    signing_key: SigningKey,
+    sig_fault: SigFault,
+) -> ImageData {
     let slot = &slots[slot_ind];
     let mut offset = slot.base_off;
     let dev_id = slot.dev_id;
     let dev = flash.get_mut(&dev_id).unwrap();
 
-    let mut tlv: Box<dyn ManifestGen> = Box::new(make_tlv(signing_key));
+    let mut tlv: Box<dyn ManifestGen> = Box::new(make_tlv(signing_key, sig_fault));
 
     if Caps::SwapUsingOffset.present() && slot_ind == 1 {
         offset += boot_sector_size(dev);
@@ -2445,7 +2679,7 @@ fn install_no_image() -> ImageData {
 
 /// Construct a TLV generator based on how MCUboot is currently configured.  The returned
 /// ManifestGen will generate the appropriate entries based on this configuration.
-fn make_tlv(signing_key: SigningKey) -> TlvGen {
+fn make_tlv(signing_key: SigningKey, sig_fault: SigFault) -> TlvGen {
     let aes_key_size = if Caps::Aes256.present() { 256 } else { 128 };
 
     let tlv = if Caps::EncKw.present() {
@@ -2491,7 +2725,15 @@ fn make_tlv(signing_key: SigningKey) -> TlvGen {
         }
     };
 
-    tlv.with_signing_key(signing_key)
+    // ML-DSA goes after whatever the classical/encryption setup chose:
+    // alone it makes an ML-DSA-only image, with a classical signature a
+    // hybrid one.
+    let tlv = match Caps::mldsa_level() {
+        Some(level) => tlv.with_mldsa(level),
+        None => tlv,
+    };
+
+    tlv.with_signing_key(signing_key).with_sig_fault(sig_fault)
 }
 
 impl ImageData {
